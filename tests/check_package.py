@@ -41,7 +41,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
             return json.load(urllib.request.urlopen(urllib.request.Request(base + "api/" + path, data=data, headers={"X-Token": token}), timeout=20))
         assert call("status")["extensions"] == []
         for f in ("", "panel.js", "style.css", "logo.svg"): assert urllib.request.urlopen(base + f).status == 200
-        done = call("install", {"ticket": call("stage", paw.read_bytes())["ticket"]}); assert done == {"id": "counter", "restart": False, "error": ""}, done
+        done = call("install", {"ticket": call("stage", paw.read_bytes())["ticket"]}); assert done == {"id": "counter", "restart": False, "error": "", "connection": None}, done
         c = call("put", {"id": "", "module": "counter", "name": "Test", "url": f"http://127.0.0.1:{site.server_port}", "key": KEY})["id"]
         for _ in range(60):
             x = call("connection?" + c)
@@ -49,8 +49,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
             time.sleep(.25)
         assert results == [{"total": 5}] and x["usage"]["total"] == 1 and x["usage"]["failed"] == 0 and x["ip"] == "127.0.0.1" and x["version"] == "1.0.0", x
         assert x["days"][-1][1] == 1 and len(x["days"]) == 30 and x["history"][0]["detail"] == "5 letters", x
-        call("uninstall", {"id": "counter"}); assert call("status")["connections"][0]["color"] == "red"
-        call("remove", {"id": c}); assert call("status")["connections"] == []
+        call("remove", {"id": c}); s = call("status"); assert s["connections"] == s["extensions"] == []
         print("OK")
     finally:
         p.kill(); p.wait(); print((Path(d) / "log.txt").read_text(encoding="utf-8"))

@@ -3,7 +3,7 @@
 It only connects outwards (no open ports). The panel opens in the browser and answers this PC only.
 Everything it stores is in data/: config.json (connections and keys), extensions/, usage.db, log.txt.   --console: no tray icon.
 """
-import hmac, json, logging, logging.handlers, os, re, secrets, shutil, sqlite3, subprocess, sys, threading, time, webbrowser
+import hmac, json, logging, logging.handlers, os, secrets, shutil, sqlite3, subprocess, sys, threading, time, webbrowser
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -11,9 +11,9 @@ from urllib.parse import urlparse
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from extensions import BadPackage, Store  # noqa: E402
+from extensions import Store, check, connection, origin  # noqa: E402
 from lendpaw_sdk import VERSION, WIN, language, log, shown, tr  # noqa: E402
-from updater import Updater  # noqa: E402
+from updater import ExtensionUpdater, Updater  # noqa: E402
 
 TESTING = "LENDPAW_DATA" in os.environ
 DATA = Path(os.environ.get("LENDPAW_DATA", HERE.parent / "data"))
@@ -35,6 +35,7 @@ class Hub:
         self.running, self.threads = {}, {}
         for i in self.config: self.start(i)
         self.updater = Updater(self, cfg.get("remind") or {})
+        self.extensions = ExtensionUpdater(self, cfg.get("manual") or [])
 
     def db(self):
         return sqlite3.connect(DATA / "usage.db", timeout=10)
@@ -56,13 +57,20 @@ class Hub:
 
     def save(self):
         tmp = DATA / "config.tmp"
-        tmp.write_text(json.dumps({"language": language(), "paused": self.paused, "remind": self.updater.remind, "connections": list(self.config.values())}, indent=2), encoding="utf-8")
+        tmp.write_text(json.dumps({"language": language(), "paused": self.paused, "remind": self.updater.remind, "manual": sorted(self.extensions.manual), "connections": list(self.config.values())}, indent=2), encoding="utf-8")
         tmp.replace(DATA / "config.json")
 
     def quit(self):
         self.closing = True; self.halt(list(self.running))
         if self.icon: self.icon.stop()
         else: os._exit(0)
+
+    def restart(self):
+        """Closes and opens again, at the same address, so the panel carries on."""
+        args = [a for a in sys.argv[1:] if a == "--console"]
+        subprocess.Popen([sys.executable, str(HERE / "lendpaw.py"), "--updated", f"--after={os.getpid()}", *args], cwd=HERE.parent, creationflags=0x00000008 if WIN else 0, close_fds=True,
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.quit()
 
     # ---- what the panel can do ----
     def speak(self, value):
@@ -81,41 +89,53 @@ class Hub:
 
     def put(self, i, module, name, url, key):
         """Adds a connection (i empty) or changes one. An empty key keeps the one it had."""
-        name, url, key, u = str(name).strip()[:60], str(url).strip().rstrip("/"), str(key).strip(), urlparse(str(url).strip())
         old = self.config[i] if i else None
         module = old["module"] if old else module
-        if not old and module not in self.store.loaded: raise ValueError(tr("Choose an extension", "Elegí una extensión"))
-        # The key travels in every request: plain http only inside this PC
-        if not u.hostname or u.username or u.query or u.fragment or not (u.scheme == "https" or u.scheme == "http" and u.hostname in ("localhost", "127.0.0.1")):
-            raise ValueError(tr("The address must start with https://", "La dirección tiene que empezar con https://"))
-        if old and not key:
-            if urlparse(old["url"])[:2] != u[:2]: raise ValueError(tr("Enter the key again to use another address", "Para cambiar la dirección, poné la clave de nuevo"))
+        if not old and module not in self.store.loaded: raise ValueError(tr("Load the extension first", "Cargá primero la extensión"))
+        if old and not str(key).strip():
+            if origin(old["url"]) != origin(str(url).strip()): raise ValueError(tr("Enter the key again to use another address", "Para cambiar la dirección, poné la clave de nuevo"))
             key = old["key"]
-        if not re.fullmatch(r"[\x21-\x7e]{1,300}", key): raise ValueError(tr("Check the key", "Revisá la clave"))
+        c = connection(name, url, key)
         with self.lock:
             if old: self.halt([i])
             else: i = secrets.token_hex(4)
-            self.config[i] = (old or {"id": i, "module": module, "enabled": True, "added": time.time()}) | {"name": name or u.hostname, "url": url, "key": key}
+            self.config[i] = (old or {"id": i, "module": module, "enabled": True, "added": time.time()}) | c
             self.save(); self.start(i)
-        self.changed()
+        self.extensions.wake.set(); self.changed()
         return {"id": i}
 
     def remove(self, i):
+        """Removes a connection and, when nothing else uses it, its extension."""
         with self.lock:
-            del self.config[i]; self.halt([i]); self.save()
+            module = self.config.pop(i)["module"]; self.halt([i]); self.save()
+            if module in self.store.manifests and not any(c["module"] == module for c in self.config.values()): self.store.remove(module)
         with closing(self.db()) as c, c: c.execute("DELETE FROM usage WHERE connection=?", (i,))
         self.changed()
 
     def install(self, ticket):
+        return self.install_file(self.store.staged(ticket))
+
+    def install_file(self, f):
         with self.lock:
-            i = self.store.stage_id(ticket)
+            i = check(f)[0]["id"]
             using = [k for k, c in self.config.items() if c["module"] == i]
             self.halt(using)
-            try: i, restart = self.store.install(ticket)
+            try: i, restart, link = self.store.install(f)
             finally:
                 for k in using: self.start(k)
+        error, made = self.store.errors.get(i, ""), None
+        if link and not error:      # the file brings its website and key: nothing to fill in
+            same = next((k for k in using if self.config[k]["url"] == link["url"]), "")
+            made = self.put(same, i, self.config[same]["name"] if same else link["name"], link["url"], link["key"])["id"]
         log.info("Extension %s %s installed", i, self.store.manifests[i]["version"]); self.changed()
-        return {"id": i, "restart": restart, "error": self.store.errors.get(i, "")}
+        if restart: threading.Timer(1.5, self.restart).start()
+        return {"id": i, "restart": restart, "error": error, "connection": made or next(iter(using), None)}
+
+    def automatic(self, i, value):
+        with self.lock: self.store.manifests[i]; self.extensions.automatic(i, value); self.save()
+
+    def look(self, i, install):
+        self.store.manifests[i]; self.extensions.check(i, bool(install))
 
     def uninstall(self, i):
         with self.lock:
@@ -155,12 +175,15 @@ class Hub:
                 "SELECT connection, SUM(at>=?), SUM(at>=?), COUNT(*), SUM(ok=0), SUM(seconds), MAX(at) FROM usage WHERE ? IS NULL OR connection=? GROUP BY connection",
                 (today, today - 29 * 86400, only, only))}
 
+    def about(self, i):
+        m = self.store.manifests.get(i)
+        return m and m | self.extensions.about(i) | {"error": self.store.errors.get(i, ""), "loaded": i in self.store.loaded, "connections": sum(c["module"] == i for c in list(self.config.values()))}
+
     def summary(self):
         usage = self.usage()
         return {"version": VERSION, "language": language(), "update": self.updater.state(), "paused": self.paused, "started": self.started, "now": time.time(),
                 "connections": [self.row(c, usage) for c in list(self.config.values())],
-                "extensions": [m | {"error": self.store.errors.get(i, ""), "loaded": i in self.store.loaded, "connections": sum(c["module"] == i for c in list(self.config.values()))}
-                               for i, m in list(self.store.manifests.items())]}
+                "extensions": [self.about(i) for i in list(self.store.manifests)]}
 
     def detail(self, i):
         c = self.config[i]
@@ -170,7 +193,7 @@ class Hub:
                        db.execute("SELECT at, ok, seconds, detail FROM usage WHERE connection=? ORDER BY at DESC LIMIT 100", (i,))]
         noon = time.mktime(time.localtime()[:3] + (12, 0, 0, 0, 0, -1))
         dates = [time.strftime("%Y-%m-%d", time.localtime(noon - k * 86400)) for k in range(29, -1, -1)]
-        return self.row(c, self.usage(i)) | {"days": [[d, days.get(d, 0)] for d in dates], "history": history, "about": self.store.manifests.get(c["module"])}
+        return self.row(c, self.usage(i)) | {"days": [[d, days.get(d, 0)] for d in dates], "history": history, "about": self.about(c["module"])}
 
 
 EMPTY = {"today": 0, "month": 0, "total": 0, "failed": 0, "seconds": 0, "last": None}
@@ -185,6 +208,7 @@ def panel(hub, last=None):
     actions = {"/api/pause": lambda d: hub.pause(d["value"]), "/api/enable": lambda d: hub.enable(d["id"], d["value"]),
                "/api/put": lambda d: hub.put(d["id"], d["module"], d["name"], d["url"], d["key"]), "/api/remove": lambda d: hub.remove(d["id"]),
                "/api/install": lambda d: hub.install(d["ticket"]), "/api/uninstall": lambda d: hub.uninstall(d["id"]),
+               "/api/auto": lambda d: hub.automatic(d["id"], d["value"]), "/api/look": lambda d: hub.look(d["id"], d["install"]),
                "/api/language": lambda d: hub.speak(d["value"]), "/api/check": lambda d: {"ok": hub.updater.check()}, "/api/later": lambda d: hub.updater.later(), "/api/update": lambda d: hub.updater.start()}
 
     class Handler(BaseHTTPRequestHandler):
@@ -249,7 +273,17 @@ def paw(dot=None, size=64):
     return im.resize((size, size), Image.LANCZOS)
 
 
+def wait_for(pid):
+    """After a restart: lets the previous process finish closing."""
+    import ctypes
+    k = ctypes.WinDLL("kernel32"); k.OpenProcess.restype = ctypes.c_void_p
+    h = k.OpenProcess(0x00100000, False, pid)
+    if h: k.WaitForSingleObject(ctypes.c_void_p(h), 25_000); k.CloseHandle(ctypes.c_void_p(h))
+
+
 def main():
+    before = next((a[8:] for a in sys.argv if a.startswith("--after=")), "")
+    if WIN and before.isdigit(): wait_for(int(before))
     DATA.mkdir(parents=True, exist_ok=True)
     h = logging.handlers.RotatingFileHandler(DATA / "log.txt", maxBytes=500_000, backupCount=1, encoding="utf-8")
     h.setFormatter(logging.Formatter("%(asctime)s %(message)s", "%Y-%m-%d %H:%M:%S")); log.addHandler(h); log.setLevel(logging.INFO)

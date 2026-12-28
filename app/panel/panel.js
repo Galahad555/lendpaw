@@ -49,37 +49,38 @@ function go(page, id, replace) {
 window.onpopstate = e => { view = e.state || {page: "list"}; show(); };
 function show() {
   main.replaceChildren(); draw = null; scrollTo(0, 0);
-  for (const [id, on] of [["tab-list", view.page !== "ext"], ["tab-ext", view.page === "ext"]]) on ? $(id).setAttribute("aria-current", "page") : $(id).removeAttribute("aria-current");
-  ({list: listPage, ext: extPage, one: onePage}[view.page] || listPage)();
+  (view.page === "one" ? onePage : listPage)();
 }
 
-// ---- list of connections, like the details view of a file explorer ----
+// ---- the list, like the details view of a file explorer ----
 function listPage() {
   const cols = [["name", t("Name", "Nombre"), c => c.name.toLowerCase()], ["status", t("Status", "Estado"), c => c.status], ["url", t("Website", "Página"), c => host(c.url)], ["ip", "IP", c => c.ip],
-    ["ext", t("Extension", "Extensión"), c => c.extension], ["since", t("Connected for", "Conectada hace"), c => c.since ? S.now - c.since : -1, 1], ["today", t("Uses today", "Usos hoy"), c => c.usage.today, 1],
+    ["version", t("Version", "Versión"), c => c.version], ["since", t("Connected for", "Conectada hace"), c => c.since ? S.now - c.since : -1, 1], ["today", t("Uses today", "Usos hoy"), c => c.usage.today, 1],
     ["total", t("Total uses", "Usos totales"), c => c.usage.total, 1], ["last", t("Last used", "Último uso"), c => c.usage.last || 0, 1]];
   const heads = cols.map(([k, label, , n]) => el("th", {className: n ? "n" : "", scope: "col"}, el("button", {onclick: () => { sort = {key: k, dir: sort.key === k ? -sort.dir : 1}; draw(); }}, label)));
   const body = el("tbody"), rows = new Map(), empty = el("div", {className: "empty"});
   const table = el("table", {}, el("thead", {}, el("tr", {}, ...heads, el("th", {scope: "col"}, el("span", {}, t("On", "Prendida"))))), body);
-  main.append(el("div", {className: "bar"}, el("h1", {}, t("Connections", "Conexiones")), el("button", {className: "main", onclick: () => S.extensions.length ? form() : go("ext")}, t("Connect a website", "Conectar una página"))),
-    el("div", {className: "box"}, table, empty));
-  empty.append(el("img", {src: "/logo.svg", width: 72, height: 72, alt: ""}), el("p", {}, S.extensions.length ? t("No website is connected yet.", "Todavía no hay ninguna página conectada.")
-    : t("Start by loading an extension: it is what teaches this PC a job.", "Empezá cargando una extensión: es la que le enseña un trabajo a esta PC.")), S.extensions.length ? null : el("button", {className: "main", onclick: () => go("ext")}, t("Go to extensions", "Ir a extensiones")));
+  main.append(el("div", {className: "bar"}, el("h1", {}, t("Extensions", "Extensiones")), link("https://github.com/Galahad555/lendpaw/blob/main/docs/EXTENSIONS.md", t("How to make one", "Cómo hacer una")),
+    el("button", {className: "main", onclick: choose}, t("Add extension", "Agregar extensión"))), el("div", {className: "box"}, table, empty), el("p", {className: "soft"}, t("You can also drop a .paw file anywhere in this window.", "También podés soltar un archivo .paw en cualquier parte de esta ventana.")));
+  empty.append(el("img", {src: "/logo.svg", width: 72, height: 72, alt: ""}), el("p", {}, t("Nothing here yet. An extension teaches this PC a job and connects it to its website.", "Todavía no hay nada. Una extensión le enseña un trabajo a esta PC y la conecta con su página.")),
+    el("button", {className: "main", onclick: choose}, t("Add extension", "Agregar extensión")));
   draw = () => {
-    table.hidden = !S.connections.length; empty.hidden = !!S.connections.length;
+    const list = [...S.connections, ...S.extensions.filter(x => !x.connections).map(x => ({id: "ext:" + x.id, ext: x, name: x.name, url: x.website, status: x.error ? t("Does not load", "No carga") : t("Not connected", "Sin conectar"), color: x.error ? "red" : "orange", ip: "", version: x.version, since: null, usage: {today: 0, total: 0, last: null}}))];
+    table.hidden = !list.length; empty.hidden = !!list.length;
     cols.forEach(([k, label], i) => { put(heads[i].firstChild, label + (sort.key === k ? sort.dir > 0 ? " ▲" : " ▼" : "")); heads[i].setAttribute("aria-sort", sort.key !== k ? "none" : sort.dir > 0 ? "ascending" : "descending"); });
-    const list = [...S.connections], by = cols.find(c => c[0] === sort.key);
+    const by = cols.find(c => c[0] === sort.key);
     if (by) list.sort((a, b) => { const x = by[2](a), y = by[2](b); return (x < y ? -1 : x > y ? 1 : 0) * sort.dir; });
     for (const [id, r] of rows) if (!list.some(c => c.id === id)) { r.tr.remove(); rows.delete(id); }
     list.forEach((c, i) => {
       let r = rows.get(c.id);
       if (!r) {
-        r = {name: el("button", {className: "open", onclick: e => { e.stopPropagation(); go("one", c.id); }}), state: state(), url: el("td"), ip: el("td"), ext: el("td"), since: el("td", {className: "n"}), today: el("td", {className: "n"}),
-          total: el("td", {className: "n"}), last: el("td", {className: "n"}), on: toggle(c)};
-        r.tr = el("tr", {className: "go", onclick: () => go("one", c.id)}, el("td", {}, r.name), el("td", {}, r.state), r.url, r.ip, r.ext, r.since, r.today, r.total, r.last, el("td", {}, r.on)); rows.set(c.id, r);
+        const open = () => c.ext ? form(null, c.ext.id) : go("one", c.id);
+        r = {name: el("button", {className: "open", onclick: e => { e.stopPropagation(); open(); }}), state: state(), url: el("td"), ip: el("td"), version: el("td"), since: el("td", {className: "n"}), today: el("td", {className: "n"}),
+          total: el("td", {className: "n"}), last: el("td", {className: "n"}), on: c.ext ? "" : toggle(c)};
+        r.tr = el("tr", {className: "go", onclick: open}, el("td", {}, r.name), el("td", {}, r.state), r.url, r.ip, r.version, r.since, r.today, r.total, r.last, el("td", {}, r.on)); rows.set(c.id, r);
       }
-      put(r.name, c.name); putState(r.state, c); if (r.url.dataset.u !== c.url) { r.url.dataset.u = c.url; r.url.replaceChildren(link(c.url, host(c.url))); }
-      put(r.ip, c.ip || "—"); put(r.ext, c.extension + (c.version ? " " + c.version : "")); put(r.since, since(c.since)); put(r.today, num(c.usage.today)); put(r.total, num(c.usage.total)); put(r.last, ago(c.usage.last)); has(r.on, "checked", c.enabled);
+      put(r.name, c.name); putState(r.state, c); if (r.url.dataset.u !== c.url) { r.url.dataset.u = c.url; r.url.replaceChildren(c.url ? link(c.url, host(c.url)) : "—"); }
+      put(r.ip, c.ip || "—"); put(r.version, c.version || "—"); put(r.since, since(c.since)); put(r.today, num(c.usage.today)); put(r.total, num(c.usage.total)); put(r.last, ago(c.usage.last)); if (r.on) has(r.on, "checked", c.enabled);
       if (body.children[i] !== r.tr) body.insertBefore(r.tr, body.children[i] || null);
     });
   };
@@ -96,19 +97,23 @@ async function onePage() {
   const tile = (k, label) => el("div", {className: "tile"}, el("span", {}, label), tiles[k] = el("b"));
   job.append(jobText, bar);
   main.append(
-    el("div", {className: "bar"}, el("button", {onclick: () => go("list")}, "← " + t("Connections", "Conexiones")), el("h1", {}, title, on), el("button", {onclick: () => form(c)}, t("Edit", "Editar")),
-      el("button", {className: "danger", onclick: () => ask(t("Remove this connection?", "¿Quitar esta conexión?"), t(`"${c.name}" will stop using this PC. Its key and usage history are deleted.`, `"${c.name}" deja de usar esta PC. Se borran su clave y su historial de usos.`),
+    el("div", {className: "bar"}, el("button", {onclick: () => go("list")}, "← " + t("Extensions", "Extensiones")), el("h1", {}, title, on), el("button", {onclick: () => form(c)}, t("Edit", "Editar")),
+      el("button", {className: "danger", onclick: () => ask(t("Remove ", "¿Quitar ") + c.name + "?", t("It will stop using this PC. The extension, its key and its usage history are deleted.", "Deja de usar esta PC. Se borran la extensión, su clave y su historial de usos."),
         t("Remove", "Quitar"), async () => { await api("remove", {id}); go("list", undefined, true); })}, t("Remove", "Quitar"))),
     el("div", {className: "tiles"}, tile("today", t("Uses today", "Usos hoy")), tile("month", t("Last 30 days", "Últimos 30 días")), tile("total", t("Total uses", "Usos totales")), tile("failed", t("Failed", "Fallados")), tile("time", t("Time worked", "Tiempo trabajado"))),
     job,
     el("div", {className: "two"},
       el("section", {className: "box pad"}, el("h2", {}, t("Connection", "Conexión")), dl([["state", t("Status", "Estado")], ["url", t("Website", "Página")], ["ip", "IP"], ["since", t("Connected for", "Conectada hace")], ["contact", t("Last contact", "Último contacto")],
         ["data", t("Data since Lendpaw started", "Datos desde que abrió Lendpaw")], ["added", t("Added", "Agregada")], ["id", "ID"]])),
-      el("section", {className: "box pad"}, el("h2", {}, t("Extension", "Extensión")), dl([["ext", t("Name", "Nombre")], ["version", t("Version", "Versión")], ["about", t("What it does", "Qué hace")], ["author", t("Author", "Autor")], ["home", t("Project page", "Página del proyecto")], ["installed", t("Installed", "Instalada")]]))),
+      el("section", {className: "box pad"}, el("h2", {}, t("Extension", "Extensión")), dl([["ext", t("Name", "Nombre")], ["version", t("Version", "Versión")], ["about", t("What it does", "Qué hace")], ["author", t("Author", "Autor")], ["home", t("Project page", "Página del proyecto")], ["installed", t("Installed", "Instalada")], ["changes", t("What's new", "Novedades")], ["updates", t("Updates", "Actualizaciones")]]), el("p", {}, el("button", {onclick: () => form(null, c.module)}, t("Use it with another website too", "Usarla también con otra página"))))),
     el("section", {className: "box pad"}, el("h2", {}, t("Uses per day, last 30 days", "Usos por día, últimos 30 días")), chart),
     el("p"),
     el("section", {className: "box scroll"}, el("table", {}, el("thead", {}, el("tr", {}, ...[t("When", "Cuándo"), t("Result", "Resultado"), t("Detail", "Detalle"), t("Took", "Tardó")].map((x, i) => el("th", {scope: "col", className: i === 3 ? "n" : ""}, el("span", {}, x))))), hist)));
   dd.state.append(st);
+  const auto = el("input", {type: "checkbox", className: "switch", onchange: e => act(() => api("auto", {id: c.module, value: e.target.checked}))}), info = el("span"), find = el("button", {onclick: async () => {
+    const install = !!(c.about || {}).available; find.disabled = true; info.textContent = install ? t("Updating…", "Actualizando…") : t("Looking…", "Buscando…");
+    await act(() => api("look", {id: c.module, install})); find.disabled = false; }});
+  dd.updates.append(el("label", {className: "inline"}, auto, t("Automatic", "Automáticas")), el("div", {}, info), find);
   let drawn = "", past = "";
   const paint = () => {
     const a = c.about || {};
@@ -116,7 +121,10 @@ async function onePage() {
     for (const k of ["today", "month", "total", "failed"]) put(tiles[k], num(c.usage[k])); put(tiles.time, span(c.usage.seconds));
     if (dd.url.dataset.u !== c.url) { dd.url.dataset.u = c.url; dd.url.replaceChildren(link(c.url)); }
     put(dd.ip, c.ip || "—"); put(dd.since, c.since ? since(c.since) + " (" + t("since ", "desde ") + when(c.since) + ")" : "—"); put(dd.contact, ago(c.contact)); put(dd.data, "↑ " + bytes(c.sent) + "   ↓ " + bytes(c.received)); put(dd.added, when(c.added)); put(dd.id, c.id);
-    put(dd.ext, c.extension); put(dd.version, c.version || "—"); put(dd.about, a.description || "—"); put(dd.author, a.author || "—"); put(dd.installed, when(a.installed));
+    put(dd.ext, c.extension); put(dd.version, c.version || "—"); put(dd.about, a.description || "—"); put(dd.author, a.author || "—"); put(dd.installed, when(a.installed)); put(dd.changes, a.changes || "—");
+    dd.updates.classList.toggle("off", !a.updates); has(auto, "checked", !!a.auto); auto.hidden = find.hidden = !a.updates;
+    if (!find.disabled) { put(info, !a.updates ? t("By hand: add the newer .paw file.", "A mano: agregá el archivo .paw más nuevo.") : a.update_error || (a.available ? t(`Version ${a.available} is available.`, `Hay una versión nueva: ${a.available}.`) : a.checked ? t("Up to date. Checked ", "Al día. Se revisó ") + ago(a.checked) + "." : t("Not checked yet.", "Todavía no se revisó.")));
+      put(find, a.available ? t("Update now", "Actualizar ahora") : t("Look now", "Buscar ahora")); }
     if (dd.home.dataset.u !== (a.homepage || "")) { dd.home.dataset.u = a.homepage || ""; dd.home.replaceChildren(a.homepage ? link(a.homepage) : "—"); } else if (!dd.home.childNodes.length) dd.home.append("—");
     job.hidden = !c.job_since; put(jobText, t("Working for ", "Trabajando hace ") + since(c.job_since) + (c.activity ? " · " + c.activity : ""));
     if (c.fraction == null) bar.removeAttribute("value"); else bar.value = c.fraction;
@@ -147,36 +155,27 @@ function bars(box, days) {
   box.replaceChildren(svg, tip);
 }
 
-// ---- extensions ----
-function extPage() {
-  const file = el("input", {type: "file", accept: ".paw,.zip", hidden: true, onchange: () => { if (file.files[0]) load(file.files[0]); file.value = ""; }}), body = el("tbody"), box = el("div", {className: "box"}), empty = el("p", {className: "soft"}, t("No extensions yet.", "Todavía no hay extensiones."));
-  const drop = el("div", {className: "drop"}, t("Drop a .paw file here", "Soltá acá un archivo .paw"));
-  drop.ondragover = e => { e.preventDefault(); drop.classList.add("over"); }; drop.ondragleave = () => drop.classList.remove("over");
-  drop.ondrop = e => { e.preventDefault(); drop.classList.remove("over"); if (e.dataTransfer.files[0]) load(e.dataTransfer.files[0]); };
-  box.append(el("table", {}, el("thead", {}, el("tr", {}, ...[t("Name", "Nombre"), t("Version", "Versión"), t("What it does", "Qué hace"), t("Author", "Autor"), t("Connections", "Conexiones"), ""].map(x => el("th", {scope: "col"}, el("span", {}, x))))), body));
-  main.append(el("div", {className: "bar"}, el("h1", {}, t("Extensions", "Extensiones")), link("https://github.com/Galahad555/lendpaw/blob/main/docs/EXTENSIONS.md", t("How to make one", "Cómo hacer una")),
-    el("button", {className: "main", onclick: () => file.click()}, t("Load extension", "Cargar extensión")), file), drop, box, empty);
-  let last = "";
-  draw = () => {
-    const now = JSON.stringify(S.extensions); if (now === last) return; last = now;
-    box.hidden = !S.extensions.length; empty.hidden = !!S.extensions.length;
-    body.replaceChildren(...S.extensions.map(x => el("tr", {}, el("td", {}, x.homepage ? link(x.homepage, x.name) : x.name), el("td", {}, x.version), el("td", {className: "wrap"}, x.description, x.error ? el("div", {className: "bad"}, t("It does not load: ", "No carga: ") + x.error) : null), el("td", {}, x.author || "—"), el("td", {}, num(x.connections)),
-      el("td", {}, el("button", {disabled: !x.loaded, onclick: () => form(null, x.id)}, t("Connect", "Conectar")), " ", el("button", {className: "danger", onclick: () => ask(t("Remove this extension?", "¿Quitar esta extensión?"),
-        x.connections ? t("Its connections stay in the list, but stop working until you load it again.", "Sus conexiones quedan en la lista, pero no funcionan hasta que la cargues de nuevo.") : x.name, t("Remove", "Quitar"), () => api("uninstall", {id: x.id}))}, t("Remove", "Quitar"))))));
-  };
-  draw();
-}
+// ---- adding an extension: a button, or dropping the file anywhere ----
+const file = el("input", {type: "file", accept: ".paw,.zip", onchange: () => { const f = file.files[0]; file.value = ""; if (f) load(f); }});
+const choose = () => file.click();
+let over = 0;
+const dragging = e => e.dataTransfer && [...e.dataTransfer.types].includes("Files");
+addEventListener("dragenter", e => { if (dragging(e)) { over++; $("drop").hidden = false; } });
+addEventListener("dragleave", e => { if (dragging(e) && --over <= 0) { over = 0; $("drop").hidden = true; } });
+addEventListener("dragover", e => { if (dragging(e)) e.preventDefault(); });
+addEventListener("drop", e => { if (!dragging(e)) return; e.preventDefault(); over = 0; $("drop").hidden = true; if (e.dataTransfer.files[0]) load(e.dataTransfer.files[0]); });
 async function load(f) {
   notice(t("Checking ", "Revisando ") + f.name + "…", true);
   let r; try { r = await api("stage", f, true); } catch (e) { return notice(f.name + ": " + e.message, true); }
   $("notice").hidden = true;
   const m = r.manifest;
   ask((r.current ? t("Update ", "Actualizar ") : t("Install ", "Instalar ")) + m.name + "?", el("div", {}, el("p", {}, m.description), el("p", {className: "soft"}, (r.current ? `${r.current} → ${m.version}` : t("Version ", "Versión ") + m.version) + (m.author ? " · " + m.author : "")),
+    r.current && m.changes ? el("p", {}, m.changes) : null, r.url ? el("p", {}, t("It connects to ", "Se conecta sola con ") + host(r.url) + t(" by itself.", ".")) : null, m.updates ? el("p", {}, t("It updates itself from ", "Se actualiza sola desde ") + (m.updates === "website" ? host(m.website) : m.updates.replace("github:", "github.com/")) + ".") : null,
     el("p", {}, t("An extension is a program: it can do anything you can do on this PC. Only load it if you trust who made it.", "Una extensión es un programa: puede hacer todo lo que vos podés hacer en esta PC. Cargala solo si confiás en quien la hizo."))), r.current ? t("Update", "Actualizar") : t("Install", "Instalar"), async () => {
     const d = await api("install", {ticket: r.ticket});
     if (d.error) notice(t("Installed, but it does not load: ", "Se instaló, pero no carga: ") + d.error, true);
-    else if (d.restart) notice(t("Updated. Close Lendpaw and open it again to finish.", "Actualizada. Cerrá Lendpaw y abrilo de nuevo para terminar."), true);
-    else { notice(t("Extension ready.", "Extensión lista.")); if (!r.current) setTimeout(() => form(null, d.id)); }
+    else notice(d.restart ? t("Ready. Lendpaw opens again by itself in a few seconds.", "Lista. Lendpaw se abre de nuevo solo en unos segundos.") : r.current ? t("Updated.", "Actualizada.") : t("Extension ready.", "Extensión lista."));
+    if (d.connection) go("one", d.connection); else if (!d.error) setTimeout(() => form(null, d.id));
   });
 }
 
@@ -190,14 +189,15 @@ function ask(title, content, label, yes, first) {
   if (!dialog.open) dialog.showModal(); if (first) first.focus();
 }
 function form(c, ext) {
-  const usable = S.extensions.filter(x => x.loaded), pick = el("select", {}, ...usable.map(x => el("option", {value: x.id}, x.name))), name = el("input", {maxLength: 60}), url = el("input", {type: "url", required: true, placeholder: "https://"}),
+  const usable = S.extensions, name = el("input", {maxLength: 60}), url = el("input", {type: "url", required: true, placeholder: "https://"}),
     key = el("input", {type: "password", autocomplete: "off", required: !c, placeholder: c ? t("Leave empty to keep it", "Vacía: queda la misma") : ""});
-  const site = () => { const x = usable.find(x => x.id === pick.value); if (!c && x) { url.value = x.website; name.value = x.name; } };
-  if (ext) pick.value = ext; pick.onchange = site; site();
+  const x = usable.find(x => x.id === ext), taken = x && S.connections.some(y => y.module === ext);
+  if (x && !taken) { url.value = x.website; name.value = x.name; }
   if (c) { name.value = c.name; url.value = c.url; }
-  ask(c ? t("Edit connection", "Editar conexión") : t("Connect a website", "Conectar una página"), el("div", {}, c ? null : el("p", {className: "soft"}, t("So that another website of yours can give work to this PC. The ones already in the list do not need it.", "Para que otra página tuya le pueda dar trabajo a esta PC. Las que ya están en la lista no lo necesitan.")),
-    c ? null : el("label", {}, t("What it will do (extension)", "Qué va a hacer (extensión)"), pick), el("label", {}, t("Name", "Nombre"), name), el("label", {}, t("Website address, for example https://tools.example.com", "Dirección de la página, por ejemplo https://toolbox.ejemplo.com"), url),
-    el("label", {}, t("Key: the password that website expects from this PC", "Clave: la contraseña que esa página le pide a esta PC"), key)), c ? t("Save", "Guardar") : t("Connect", "Conectar"), async () => { const r = await api("put", {id: c ? c.id : "", module: pick.value, name: name.value, url: url.value, key: key.value}); if (!c) go("one", r.id); }, c ? name : key);
+  ask(c ? t("Edit connection", "Editar conexión") : t("Connect ", "Conectar ") + ((usable.find(x => x.id === ext) || {}).name || ""), el("div", {}, c || taken ? null : el("p", {className: "soft"}, t("This file did not bring its website's details, so they are needed once.", "Este archivo no trajo los datos de su página, así que hacen falta una sola vez.")),
+    el("label", {}, t("Name", "Nombre"), name), el("label", {}, t("Website address, for example https://tools.example.com", "Dirección de la página, por ejemplo https://toolbox.ejemplo.com"), url),
+    el("label", {}, t("Key: the password that website expects from this PC", "Clave: la contraseña que esa página le pide a esta PC"), key)), c ? t("Save", "Guardar") : t("Connect", "Conectar"), async () => { const r = await api("put", {id: c ? c.id : "", module: ext || "", name: name.value, url: url.value, key: key.value}); if (!c) go("one", r.id); }, c ? name : url.value ? key : name);
+  if (x && !taken) dialog.querySelector(".end").prepend(el("button", {type: "button", className: "danger", onclick: () => { dialog.close(); act(() => api("uninstall", {id: ext})); }}, t("Remove", "Quitar")));
 }
 
 // ---- updates ----
@@ -247,8 +247,7 @@ async function refresh() {
     $("language").value = S.language; $("language").onchange = e => act(() => api("language", {value: e.target.value}));
     $("version").title = t("Look for updates", "Buscar actualizaciones"); $("version").onclick = check;
     if (sessionStorage.updated) { notice(t("Updated to ", "Actualizado a ") + sessionStorage.updated); delete sessionStorage.updated; }
-    document.documentElement.lang = t("en", "es"); $("tab-list").textContent = t("Connections", "Conexiones"); $("tab-ext").textContent = t("Extensions", "Extensiones");
-    $("tab-list").onclick = () => go("list"); $("tab-ext").onclick = () => go("ext"); $("pause").onclick = () => act(() => api("pause", {value: !S.paused}));
+    document.documentElement.lang = t("en", "es"); $("drop").firstElementChild.textContent = t("Drop it to add the extension", "Soltalo para agregar la extensión"); $("pause").onclick = () => act(() => api("pause", {value: !S.paused}));
   }
   put($("version"), `${S.version} · ${t("open for", "abierto hace")} ${since(S.started)}`); put($("pause"), S.paused ? t("Resume", "Reanudar") : t("Pause everything", "Pausar todo"));
   paintUpdate();

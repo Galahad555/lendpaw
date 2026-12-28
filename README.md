@@ -23,19 +23,16 @@ You need Windows 10 or 11 (64-bit). Python is included.
 1. Download `Lendpaw-X.Y.Z.zip` from [Releases](../../releases/latest).
 2. Right click it, **Extract all**, to a short path such as `C:\Lendpaw-setup`.
 3. Open `Install.bat`. It installs for your user only and does not need administrator rights.
-4. Click the paw next to the clock to open the panel, open **Extensions** and load a `.paw` file. Then connect it to your website with its address and key.
+4. Click the paw next to the clock to open the panel, and drop a `.paw` file anywhere in the window. If the file brings its website and key, that is all; if not, Lendpaw asks for them once.
 
 The app is not code-signed, so Windows may show an "unknown publisher" warning. You can also [build it yourself](#build-from-source).
 
 **Update:** Lendpaw asks GitHub for new versions twice a day. When there is one, it shows what changed and you choose to update or be reminded the next day. Click the version number in the panel to look right away. Connections, extensions and history are kept. Running `Install.bat` from a newer version also works.
 **Remove:** run `Uninstall.bat`. It also deletes connections, extensions and history.
 
-## Extensions and connections
+## Extensions
 
-- An **extension** is a program that knows how to do one kind of job, packed in a `.paw` file.
-- A **connection** joins an extension to one website, with its own key. The same extension can have several.
-
-You need both halves: the extension on the PC, and a website that hands out the jobs.
+An **extension** is a program that knows how to do one kind of job, packed in a `.paw` file. Each one works for a website, which hands out the jobs: the **connection** is that website's address and key. The website can put them inside the `.paw`, so the user only drops the file. The same extension can also work for several websites.
 
 | To… | Read |
 |---|---|
@@ -43,17 +40,19 @@ You need both halves: the extension on the PC, and a website that hands out the 
 | Make your website give work to the PC | [docs/PROTOCOL.md](docs/PROTOCOL.md) |
 | See both halves working | [examples/](examples): a text counter and its website |
 
-**To update an extension**, load its newer `.paw`. Its connections keep working.
+**Extensions update themselves** when their author has set where from: their own website or a GitHub repository. Lendpaw looks every 6 hours, waits until the extension is not working, and goes back to the previous version if the new one does not load. You can turn it off on each extension's page. Those with no source are updated by dropping the newer `.paw`.
 
 The IP address in the list is the one the PC really connected to. If the website is behind a service such as Cloudflare, it is that service's address, not the server's.
 
 ## Security
 
 - **An extension is a program with your user's permissions.** Lendpaw checks that the file is well formed, not that it is harmless. Load only extensions from people you trust.
+- **An extension that updates itself can receive new code from its source.** It must be the website written in the extension, over HTTPS and with your key, or the GitHub repository written in it. Before installing, Lendpaw tells you which one it is.
+- **A `.paw` that brings its key is a secret.** Do not publish or share it.
 - **A website you connect can give this PC work.** It can only ask for what its extension does, but connect only websites you control or trust.
 - Keys are stored as plain text in `%LOCALAPPDATA%\Lendpaw\data\config.json`, readable by your Windows user. Use a different key for each website.
 - Addresses must be `https://`, except on this same PC.
-- Updates come from this repository's releases over HTTPS and are checked against the published SHA-256. Nothing is installed without your click.
+- Updates of Lendpaw itself come from this repository's releases over HTTPS and are checked against the published SHA-256. Nothing is installed without your click.
 - The panel listens on `127.0.0.1` only, and needs a random token that changes every time the app starts.
 
 To report a vulnerability, use **Report a vulnerability** in the repository's Security tab.

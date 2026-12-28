@@ -25,6 +25,17 @@ A job is a JSON object with at least an `id`, made only of characters that are s
 
 `{id}` routes carry whatever body your extension sends: it decides what goes in `avance` and `resultado`. By default `error` is `{"texto": "What went wrong"}`. An extension can also use routes of its own under `/api/pc`.
 
+## Delivering the extension
+
+Optional: only for extensions with `"updates": "website"`. They use the same key as the other routes.
+
+| Route | Meaning |
+|---|---|
+| `GET /extension` | `{"version": "1.1.0", "sha256": "…"}` of the newest `.paw`, or `404` if there is none |
+| `GET /extension/archivo` | That `.paw`, as raw bytes, without `connection.json` |
+
+This lets the website put new code on the PC, so protect the server and the key accordingly.
+
 ## Example
 
 [examples/server.py](../examples/server.py) is a complete website in about 70 lines. Its other half is the extension in [examples/counter](../examples/counter).

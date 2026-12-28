@@ -2,6 +2,14 @@
 
 The section of each version is what Lendpaw shows when it offers the update.
 
+## 2.2.0
+
+- One single list: an extension and its connection are now the same thing.
+- Extensions can bring their website and key inside the file, so there is nothing to fill in.
+- Drop a `.paw` file anywhere in the window to add it.
+- Extensions update themselves. You can turn it off for each one.
+- If a new version of an extension does not load, the previous one comes back.
+
 ## 2.1.0
 
 - Lendpaw now looks for new versions by itself, shows what changed and lets you update or be reminded later.
