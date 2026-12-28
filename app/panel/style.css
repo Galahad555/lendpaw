@@ -12,7 +12,10 @@ button.danger{color:var(--red)}
 :focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 a{color:var(--accent)}
 header{display:flex;align-items:center;gap:12px;padding:12px 20px;background:var(--side);border-bottom:1px solid var(--line)}
-.brand b{display:block;font-size:19px;line-height:1.1}.brand small{color:var(--soft)}
+.brand b{display:block;font-size:19px;line-height:1.1}.brand button{color:var(--soft);background:none;border:0;padding:0;font-size:12px}.brand button:hover{text-decoration:underline}
+header select{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:7px 10px}
+#update{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 20px;background:linear-gradient(100deg,#6d28d9,#a21caf);color:#fff}#update span{margin-right:auto}#update button{background:#ffffff22;border-color:#ffffff55;color:#fff}#update button:hover{background:#ffffff3d}#update progress{width:200px;margin:0;accent-color:#fff}
+.notes{max-height:45vh;overflow:auto}.notes h3{margin:14px 0 4px;font-size:14px}.notes ul{margin:0;padding-left:20px}.notes li{margin:4px 0}
 nav{display:flex;gap:4px;margin:0 auto 0 20px}nav button{background:none;border-color:transparent}
 nav button[aria-current]{background:var(--hover);border-color:var(--line);font-weight:600}
 #notice{margin:0;padding:9px 20px;background:var(--hover);border-bottom:1px solid var(--line)}

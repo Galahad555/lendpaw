@@ -29,9 +29,10 @@ def read_manifest(raw):
 
     def text(field, limit, required=False):
         v = m.get(field, "")
-        if isinstance(v, dict): v = v.get("es" if tr("en", "es") == "es" else "en") or v.get("en") or next(iter(v.values()), "")
-        if not isinstance(v, str) or len(v) > limit or required and not v.strip(): raise bad(field)
-        return v.strip()
+        en = v.get("en") or next(iter(v.values()), "") if isinstance(v, dict) else v
+        both = [en, v.get("es") or en if isinstance(v, dict) else v]
+        if any(not isinstance(x, str) or len(x) > limit or required and not x.strip() for x in both): raise bad(field)
+        return tr(*(x.strip() for x in both))
 
     def web(field):
         v = text(field, 300)

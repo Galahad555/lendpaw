@@ -1,7 +1,7 @@
 "use strict";
 const token = location.hash.slice(1), $ = id => document.getElementById(id), main = $("main"), dialog = $("dialog");
 let S = null, view = history.state || {page: "list"}, draw = null, sort = {key: "", dir: 1};
-const t = (en, es) => S && S.spanish ? es : en, lang = () => t("en", "es-AR");
+const t = (en, es) => S && S.language === "es" ? es : en, lang = () => t("en", "es-AR");
 
 // ---- small helpers: text always goes in as text, never as HTML ----
 function el(tag, props = {}, ...kids) {
@@ -61,9 +61,9 @@ function listPage() {
   const heads = cols.map(([k, label, , n]) => el("th", {className: n ? "n" : "", scope: "col"}, el("button", {onclick: () => { sort = {key: k, dir: sort.key === k ? -sort.dir : 1}; draw(); }}, label)));
   const body = el("tbody"), rows = new Map(), empty = el("div", {className: "empty"});
   const table = el("table", {}, el("thead", {}, el("tr", {}, ...heads, el("th", {scope: "col"}, el("span", {}, t("On", "Prendida"))))), body);
-  main.append(el("div", {className: "bar"}, el("h1", {}, t("Connections", "Conexiones")), el("button", {className: "main", onclick: () => S.extensions.length ? form() : go("ext")}, t("Add connection", "Agregar conexión"))),
+  main.append(el("div", {className: "bar"}, el("h1", {}, t("Connections", "Conexiones")), el("button", {className: "main", onclick: () => S.extensions.length ? form() : go("ext")}, t("Connect a website", "Conectar una página"))),
     el("div", {className: "box"}, table, empty));
-  empty.append(el("img", {src: "/logo.svg", width: 72, height: 72, alt: ""}), el("p", {}, S.extensions.length ? t("No connections yet. Add the first one.", "Todavía no hay conexiones. Agregá la primera.")
+  empty.append(el("img", {src: "/logo.svg", width: 72, height: 72, alt: ""}), el("p", {}, S.extensions.length ? t("No website is connected yet.", "Todavía no hay ninguna página conectada.")
     : t("Start by loading an extension: it is what teaches this PC a job.", "Empezá cargando una extensión: es la que le enseña un trabajo a esta PC.")), S.extensions.length ? null : el("button", {className: "main", onclick: () => go("ext")}, t("Go to extensions", "Ir a extensiones")));
   draw = () => {
     table.hidden = !S.connections.length; empty.hidden = !!S.connections.length;
@@ -195,19 +195,63 @@ function form(c, ext) {
   const site = () => { const x = usable.find(x => x.id === pick.value); if (!c && x) { url.value = x.website; name.value = x.name; } };
   if (ext) pick.value = ext; pick.onchange = site; site();
   if (c) { name.value = c.name; url.value = c.url; }
-  ask(c ? t("Edit connection", "Editar conexión") : t("New connection", "Conexión nueva"), el("div", {}, c ? null : el("label", {}, t("Extension", "Extensión"), pick), el("label", {}, t("Name", "Nombre"), name), el("label", {}, t("Website address", "Dirección de la página"), url),
-    el("label", {}, t("Key (the website gives it to you)", "Clave (te la da la página)"), key)), t("Save", "Guardar"), async () => { const r = await api("put", {id: c ? c.id : "", module: pick.value, name: name.value, url: url.value, key: key.value}); if (!c) go("one", r.id); }, c ? name : key);
+  ask(c ? t("Edit connection", "Editar conexión") : t("Connect a website", "Conectar una página"), el("div", {}, c ? null : el("p", {className: "soft"}, t("So that another website of yours can give work to this PC. The ones already in the list do not need it.", "Para que otra página tuya le pueda dar trabajo a esta PC. Las que ya están en la lista no lo necesitan.")),
+    c ? null : el("label", {}, t("What it will do (extension)", "Qué va a hacer (extensión)"), pick), el("label", {}, t("Name", "Nombre"), name), el("label", {}, t("Website address, for example https://tools.example.com", "Dirección de la página, por ejemplo https://toolbox.ejemplo.com"), url),
+    el("label", {}, t("Key: the password that website expects from this PC", "Clave: la contraseña que esa página le pide a esta PC"), key)), c ? t("Save", "Guardar") : t("Connect", "Conectar"), async () => { const r = await api("put", {id: c ? c.id : "", module: pick.value, name: name.value, url: url.value, key: key.value}); if (!c) go("one", r.id); }, c ? name : key);
+}
+
+// ---- updates ----
+function notes(text) {      // the few marks a changelog uses: titles and lists
+  const out = []; let list = null;
+  for (const line of text.split(/\r?\n/)) {
+    const clean = line.replace(/^\s*(#+|[-*])\s+/, "").replace(/\*\*|`/g, "").trim();
+    if (!clean) { list = null; continue; }
+    if (/^\s*[-*]\s/.test(line)) { if (!list) out.push(list = el("ul")); list.append(el("li", {}, clean)); }
+    else { list = null; out.push(el(/^#/.test(line) ? "h3" : "p", {}, clean)); }
+  }
+  return out;
+}
+function changes() {
+  const all = S.update.versions;
+  ask(t("Update to ", "Actualizar a ") + all[0].version + "?", el("div", {}, el("p", {className: "soft"}, t(`You have ${S.version}. Lendpaw closes for a few seconds; connections, extensions and history are kept.`, `Tenés la ${S.version}. Lendpaw se cierra unos segundos; quedan tus conexiones, extensiones e historial.`)),
+    el("div", {className: "notes"}, ...all.flatMap(v => [el("h3", {}, v.version + (v.date ? " · " + new Date(v.date + "T12:00").toLocaleDateString(lang(), {dateStyle: "medium"}) : "")), ...notes(v.notes)]))), t("Update now", "Actualizar ahora"), () => api("update", {}));
+  const later = dialog.querySelector("button[type=button]");
+  later.textContent = t("Remind me tomorrow", "Recordarme mañana"); later.onclick = () => { dialog.close(); act(() => api("later", {})); };
+}
+let shownUpdate = "";
+function paintUpdate() {
+  const u = S.update, box = $("update"), key = JSON.stringify([S.language, u.stage, u.quiet, u.error, u.versions.map(v => v.version)]);
+  if (key !== shownUpdate) {
+    shownUpdate = key; box.hidden = !u.stage && (!u.versions.length || u.quiet);
+    if (u.stage) box.replaceChildren(el("span", {}, u.stage + "…"), el("progress", {max: 1}));
+    else if (u.versions.length) box.replaceChildren(el("span", {}, (u.error ? u.error + ". " : "") + t(`Lendpaw ${u.versions[0].version} is available.`, `Hay una versión nueva: Lendpaw ${u.versions[0].version}.`)),
+      el("button", {onclick: changes}, t("See changes and update", "Ver cambios y actualizar")), el("button", {onclick: () => act(() => api("later", {}))}, t("Remind me tomorrow", "Recordarme mañana")));
+  }
+  const bar = box.querySelector("progress"); if (bar) u.fraction == null ? bar.removeAttribute("value") : bar.value = u.fraction;
+}
+async function check() {
+  notice(t("Looking for updates…", "Buscando actualizaciones…"), true);
+  try {
+    const r = await api("check", {}); await refresh();
+    if (!r.ok) return notice(S.update.error); $("notice").hidden = true;
+    S.update.versions.length ? changes() : notice(t("You have the latest version.", "Tenés la última versión."));
+  } catch (e) { notice(e.message); }
 }
 
 // ---- refresh ----
 async function refresh() {
-  let fresh; try { fresh = await api("status"); } catch (e) { return notice(e instanceof TypeError ? t("Lendpaw is closed.", "Lendpaw está cerrado.") : e.message, true); }
-  const first = !S; S = fresh;
+  let fresh; try { fresh = await api("status"); } catch (e) { return notice(e instanceof TypeError && S && S.update.stage ? t("Installing… this window comes back by itself.", "Instalando… esta ventana vuelve sola.") : e instanceof TypeError ? t("Lendpaw is closed.", "Lendpaw está cerrado.") : e.message, true); }
+  if (S && S.version !== fresh.version) { sessionStorage.updated = fresh.version; return location.reload(); }
+  const first = !S || S.language !== fresh.language; S = fresh;
   if (first) {
+    $("language").value = S.language; $("language").onchange = e => act(() => api("language", {value: e.target.value}));
+    $("version").title = t("Look for updates", "Buscar actualizaciones"); $("version").onclick = check;
+    if (sessionStorage.updated) { notice(t("Updated to ", "Actualizado a ") + sessionStorage.updated); delete sessionStorage.updated; }
     document.documentElement.lang = t("en", "es"); $("tab-list").textContent = t("Connections", "Conexiones"); $("tab-ext").textContent = t("Extensions", "Extensiones");
     $("tab-list").onclick = () => go("list"); $("tab-ext").onclick = () => go("ext"); $("pause").onclick = () => act(() => api("pause", {value: !S.paused}));
   }
   put($("version"), `${S.version} · ${t("open for", "abierto hace")} ${since(S.started)}`); put($("pause"), S.paused ? t("Resume", "Reanudar") : t("Pause everything", "Pausar todo"));
+  paintUpdate();
   if (first) show(); else if (draw) await draw();
 }
 (async function loop() { if (!document.hidden || !S) await refresh(); setTimeout(loop, 2000); })();

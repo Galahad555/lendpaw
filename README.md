@@ -14,7 +14,7 @@ Lendpaw is a small Windows tray app that lets *your own* websites use the comput
 - **You see everything.** A list shows every connection with its status, website, IP address, version, uptime and usage. Click one for its full page: daily chart, history, data sent and received.
 - **Extensions.** Lendpaw does nothing by itself. Each ability is a `.paw` file you load from the panel, and [making one](docs/EXTENSIONS.md) takes two small files.
 
-The interface is in English or Spanish, following the language of Windows.
+The interface is in English, with Spanish available at the top of the panel.
 
 ## Install
 
@@ -27,7 +27,7 @@ You need Windows 10 or 11 (64-bit). Python is included.
 
 The app is not code-signed, so Windows may show an "unknown publisher" warning. You can also [build it yourself](#build-from-source).
 
-**Update:** run `Install.bat` from the newer version. Connections, extensions and history are kept.
+**Update:** Lendpaw asks GitHub for new versions twice a day. When there is one, it shows what changed and you choose to update or be reminded the next day. Click the version number in the panel to look right away. Connections, extensions and history are kept. Running `Install.bat` from a newer version also works.
 **Remove:** run `Uninstall.bat`. It also deletes connections, extensions and history.
 
 ## Extensions and connections
@@ -53,6 +53,7 @@ The IP address in the list is the one the PC really connected to. If the website
 - **A website you connect can give this PC work.** It can only ask for what its extension does, but connect only websites you control or trust.
 - Keys are stored as plain text in `%LOCALAPPDATA%\Lendpaw\data\config.json`, readable by your Windows user. Use a different key for each website.
 - Addresses must be `https://`, except on this same PC.
+- Updates come from this repository's releases over HTTPS and are checked against the published SHA-256. Nothing is installed without your click.
 - The panel listens on `127.0.0.1` only, and needs a random token that changes every time the app starts.
 
 To report a vulnerability, use **Report a vulnerability** in the repository's Security tab.
@@ -71,7 +72,7 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 
 The package is left in `dist/`. Keep the repository in a short path: Windows fails to load some libraries when the full path is over 260 characters.
 
-To publish a release, change `app/VERSION`, commit, and push a tag with the same number (`v2.0.1`). GitHub Actions builds the package and uploads it.
+To publish a release, change `app/VERSION`, add its section to `CHANGELOG.md` (the app shows it to users), commit, and push a tag with the same number (`v2.0.1`). GitHub Actions builds the package and uploads it.
 
 ## License
 

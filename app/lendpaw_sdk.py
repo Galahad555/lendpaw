@@ -17,19 +17,33 @@ except Exception:
     pass
 
 
-def _spanish():
-    if not WIN:
-        return False
-    import ctypes
-    return ctypes.windll.kernel32.GetUserDefaultUILanguage() & 0x3FF == 0x0A
+LANGUAGES, _language = ("en", "es"), "en"
 
 
-SPANISH = _spanish()
+def language(new=None):
+    """The language chosen in the panel. With a value, changes it."""
+    global _language
+    if new in LANGUAGES: _language = new
+    return _language
+
+
+class Text(str):
+    """A text that remembers both languages, so what is already on screen changes with the language."""
+    def __new__(cls, en, es):
+        t = super().__new__(cls, es if _language == "es" else en); t.en, t.es = en, es
+        return t
 
 
 def tr(en, es):
-    """Every text the user sees is written in English and Spanish; Windows' language picks one."""
-    return es if SPANISH else en
+    """Every text the user sees is written in English and Spanish; the panel's language picks one."""
+    return Text(en, es)
+
+
+def shown(x):
+    """The same data, with its texts in the current language."""
+    if isinstance(x, dict): return {k: shown(v) for k, v in x.items()}
+    if isinstance(x, (list, tuple)): return [shown(v) for v in x]
+    return getattr(x, _language) if isinstance(x, Text) else x
 
 
 class Rejected(Exception):

@@ -74,7 +74,7 @@ And use:
 | `self.progress(text, fraction)` | What the panel shows during the job. `fraction` goes from 0 to 1 and is optional |
 | `self.stopping()` | True when the user paused, turned off or removed the connection |
 | `self.data` | Folder for temporary files. Delete yours; Lendpaw empties it on every start |
-| `tr("English", "Spanish")` | The text in the language of Windows |
+| `tr("English", "Spanish")` | The text in the language chosen in the panel, English by default |
 
 `Base`, `Cancelled`, `Heartbeat`, `Rejected`, `full_screen`, `gpu_busy` and `tr` are imported from `lendpaw_sdk`.
 

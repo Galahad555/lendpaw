@@ -12,7 +12,8 @@ from urllib.parse import urlparse
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from extensions import BadPackage, Store  # noqa: E402
-from lendpaw_sdk import SPANISH, VERSION, WIN, log, tr  # noqa: E402
+from lendpaw_sdk import VERSION, WIN, language, log, shown, tr  # noqa: E402
+from updater import Updater  # noqa: E402
 
 TESTING = "LENDPAW_DATA" in os.environ
 DATA = Path(os.environ.get("LENDPAW_DATA", HERE.parent / "data"))
@@ -25,7 +26,7 @@ class Hub:
         shutil.rmtree(DATA / "work", ignore_errors=True); (DATA / "work").mkdir(parents=True)
         try: cfg = json.loads((DATA / "config.json").read_text(encoding="utf-8"))
         except FileNotFoundError: cfg = {}
-        self.paused = bool(cfg.get("paused"))
+        self.paused = bool(cfg.get("paused")); language(cfg.get("language"))
         with closing(self.db()) as c, c:
             c.execute("CREATE TABLE IF NOT EXISTS usage(at REAL, connection TEXT, ok INTEGER, seconds REAL, detail TEXT)")
             c.execute("CREATE INDEX IF NOT EXISTS usage_connection ON usage(connection, at)")
@@ -33,6 +34,7 @@ class Hub:
         self.config = {c["id"]: {"added": None} | c for c in cfg.get("connections", [])}      # in the order they were added
         self.running, self.threads = {}, {}
         for i in self.config: self.start(i)
+        self.updater = Updater(self, cfg.get("remind") or {})
 
     def db(self):
         return sqlite3.connect(DATA / "usage.db", timeout=10)
@@ -54,10 +56,19 @@ class Hub:
 
     def save(self):
         tmp = DATA / "config.tmp"
-        tmp.write_text(json.dumps({"paused": self.paused, "connections": list(self.config.values())}, indent=2), encoding="utf-8")
+        tmp.write_text(json.dumps({"language": language(), "paused": self.paused, "remind": self.updater.remind, "connections": list(self.config.values())}, indent=2), encoding="utf-8")
         tmp.replace(DATA / "config.json")
 
+    def quit(self):
+        self.closing = True; self.halt(list(self.running))
+        if self.icon: self.icon.stop()
+        else: os._exit(0)
+
     # ---- what the panel can do ----
+    def speak(self, value):
+        with self.lock: language(value); self.save()
+        self.changed()
+
     def pause(self, value):
         with self.lock: self.paused = bool(value); self.save()
         self.changed()
@@ -146,7 +157,7 @@ class Hub:
 
     def summary(self):
         usage = self.usage()
-        return {"version": VERSION, "spanish": SPANISH, "paused": self.paused, "started": self.started, "now": time.time(),
+        return {"version": VERSION, "language": language(), "update": self.updater.state(), "paused": self.paused, "started": self.started, "now": time.time(),
                 "connections": [self.row(c, usage) for c in list(self.config.values())],
                 "extensions": [m | {"error": self.store.errors.get(i, ""), "loaded": i in self.store.loaded, "connections": sum(c["module"] == i for c in list(self.config.values()))}
                                for i, m in list(self.store.manifests.items())]}
@@ -166,19 +177,21 @@ EMPTY = {"today": 0, "month": 0, "total": 0, "failed": 0, "seconds": 0, "last": 
 
 
 # ---------- Panel (this PC only) ----------
-def panel(hub):
-    token = secrets.token_urlsafe(24)
+def panel(hub, last=None):
+    """last: the address before an update. Using it again lets the open panel carry on by itself."""
+    token = last.fragment if last else secrets.token_urlsafe(24)
     files = {"/": ("index.html", "text/html; charset=utf-8"), "/panel.js": ("panel.js", "text/javascript; charset=utf-8"),
              "/style.css": ("style.css", "text/css; charset=utf-8"), "/logo.svg": ("logo.svg", "image/svg+xml")}
     actions = {"/api/pause": lambda d: hub.pause(d["value"]), "/api/enable": lambda d: hub.enable(d["id"], d["value"]),
                "/api/put": lambda d: hub.put(d["id"], d["module"], d["name"], d["url"], d["key"]), "/api/remove": lambda d: hub.remove(d["id"]),
-               "/api/install": lambda d: hub.install(d["ticket"]), "/api/uninstall": lambda d: hub.uninstall(d["id"])}
+               "/api/install": lambda d: hub.install(d["ticket"]), "/api/uninstall": lambda d: hub.uninstall(d["id"]),
+               "/api/language": lambda d: hub.speak(d["value"]), "/api/check": lambda d: {"ok": hub.updater.check()}, "/api/later": lambda d: hub.updater.later(), "/api/update": lambda d: hub.updater.start()}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_): pass
 
         def reply(self, code, body=None, kind="application/json"):
-            body = body if isinstance(body, bytes) else json.dumps(body or {}).encode()
+            body = body if isinstance(body, bytes) else json.dumps(shown(body or {})).encode()
             self.send_response(code)
             for k, v in (("Content-Type", kind), ("Content-Length", str(len(body))), ("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "no-referrer"),
                          ("Content-Security-Policy", "default-src 'none'; style-src 'self'; img-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")):
@@ -209,7 +222,9 @@ def panel(hub):
             except ValueError as e: self.reply(400, {"error": str(e)})
             except OSError as e: log.exception("Panel"); self.reply(500, {"error": str(e)[:200]})
 
-    s = ThreadingHTTPServer(("127.0.0.1", 0), Handler); s.daemon_threads = True
+    ThreadingHTTPServer.daemon_threads, ThreadingHTTPServer.allow_reuse_address = True, False      # on Windows, "reuse" would share the port
+    try: s = ThreadingHTTPServer(("127.0.0.1", last.port if last else 0), Handler)
+    except OSError: s = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=s.serve_forever, daemon=True).start()
     return f"http://127.0.0.1:{s.server_port}/#{token}"
 
@@ -251,32 +266,31 @@ def main():
     (DATA / "pid.txt").write_text(str(os.getpid()))
     log.info("Lendpaw %s", VERSION)
     hub = Hub()
-    url = panel(hub); address.write_text(url)
-
-    def finish():
-        hub.closing = True; hub.halt(list(hub.running))
+    updated = "--updated" in sys.argv or "--update-failed" in sys.argv
+    try: last = urlparse(address.read_text().strip()) if updated else None
+    except OSError: last = None
+    url = panel(hub, last if last and last.port and last.fragment else None); address.write_text(url)
     if "--console" in sys.argv:
         log.addHandler(logging.StreamHandler(sys.stdout))
         try:
             while True: time.sleep(1)
-        except KeyboardInterrupt: finish()
-        return
+        except KeyboardInterrupt: hub.quit()
     import pystray
     from pystray import Menu, MenuItem as Item
 
-    def close(i, *_): finish(); i.stop()
-
     def rows():
         yield Item(tr("Open Lendpaw", "Abrir Lendpaw"), lambda *_: open_panel(url), default=True)
+        if hub.updater.found:
+            v = hub.updater.found[0]["version"]; yield Item(tr(f"New version: {v}", f"Versión nueva: {v}"), lambda *_: open_panel(url))
         yield Menu.SEPARATOR
         for x in list(hub.running.values()):
-            yield Item(f"{x.name}: {x.status}"[:90], lambda *_, x=x: hub.enable(x.id, not x.enabled), checked=lambda _, x=x: x.enabled)
+            yield Item(f"{x.name}: {shown(x.status)}"[:90], lambda *_, x=x: hub.enable(x.id, not x.enabled), checked=lambda _, x=x: x.enabled)
         yield Menu.SEPARATOR
         yield Item(tr("Pause everything", "Pausar todo"), lambda *_: hub.pause(not hub.paused), checked=lambda _: hub.paused)
         yield Item(tr("View log", "Ver registro"), lambda *_: os.startfile(DATA / "log.txt"))
-        yield Item(tr("Exit", "Salir"), close)
+        yield Item(tr("Exit", "Salir"), lambda *_: hub.quit())
     hub.icon = pystray.Icon("lendpaw", paw(COLORS[hub.color()]), "Lendpaw", Menu(rows))
-    if not hub.running: open_panel(url)      # nothing to do until something is added
+    if not hub.config and not updated: open_panel(url)      # nothing to do until something is added
     hub.icon.run()
     logging.shutdown(); os._exit(0)      # graphics libraries used by extensions can crash while Python closes
 
