@@ -1,8 +1,8 @@
-"""Shared by every module: talking to a website, knowing when the PC is busy, and the work loop.
+"""What extensions import: the base class, the connection to the website and a few helpers. See docs/EXTENSIONS.md.
 
-A module is a folder in modules/ with a module.py that defines `class Module(Base)`. See docs/MODULES.md.
+    from lendpaw_sdk import Base, Cancelled, Heartbeat, Rejected, full_screen, gpu_busy, tr
 """
-import json, logging, ssl, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request
+import http.client, json, logging, ssl, subprocess, sys, threading, time, urllib.error, urllib.parse, urllib.request
 from pathlib import Path
 
 VERSION = (Path(__file__).resolve().parent / "VERSION").read_text().strip()
@@ -41,9 +41,30 @@ class Cancelled(Exception):
     pass
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """The key travels in a header: never follow a redirect with it to another address."""
+    def redirect_request(self, *_):
+        return None
+
+
 class Website:
     def __init__(self, url, key):
         self.base, self.key = url.rstrip("/") + "/api/pc", key.strip()
+        self.ip, self.sent, self.received, self.last_contact = "", 0, 0, None
+        site = self
+
+        def noting(kind):      # a connection that writes down the address it really reached
+            class C(kind):
+                def connect(self):
+                    super().connect(); site.ip = self.sock.getpeername()[0]
+            return C
+
+        class Http(urllib.request.HTTPHandler):
+            def http_open(self, r): return self.do_open(noting(http.client.HTTPConnection), r)
+
+        class Https(urllib.request.HTTPSHandler):
+            def https_open(self, r): return self.do_open(noting(http.client.HTTPSConnection), r, context=ctx)
+        self.opener = urllib.request.build_opener(Http, Https, _NoRedirect)
 
     def call(self, method, path, data=None, timeout=40, **query):
         """data: bytes are sent raw, anything else as JSON. Returns (status, bytes)."""
@@ -54,10 +75,12 @@ class Website:
         r = urllib.request.Request(url, data=data if data is not None else (b"" if method == "POST" else None), method=method, headers={
             "Authorization": "Bearer " + self.key, "User-Agent": f"Lendpaw/{VERSION}", "Content-Type": kind})
         try:
-            with urllib.request.urlopen(r, timeout=timeout, context=ctx if url.startswith("https") else None) as x:
-                return x.status, x.read()
+            with self.opener.open(r, timeout=timeout) as x:
+                body = x.read()
         except urllib.error.HTTPError as e:
             raise Rejected(e.code, e.read(300).decode("utf-8", "replace")) from None
+        self.sent += len(data or b""); self.received += len(body); self.last_contact = time.time()
+        return x.status, body
 
 
 def full_screen():
@@ -83,19 +106,20 @@ def gpu_busy():
 
 
 class Base:
-    """One connection: this PC working for one website. The same module can have several connections."""
-    title = description = ""
+    """One connection: this PC working for one website. The same extension can have several connections."""
 
     def __init__(self, cfg, hub):
-        self.hub, self.cfg, self.id = hub, cfg, cfg["id"]
-        self.name, self.enabled = cfg.get("name") or self.title, cfg.get("enabled", True)
+        self.hub, self.id = hub, cfg["id"]
+        self.name, self.enabled = cfg["name"], cfg.get("enabled", True)
         self.site = Website(cfg["url"], cfg["key"])
-        self.status, self.color = tr("Starting", "Arrancando"), "orange"
+        self.data = hub.data / "work"      # for temporary files: emptied every time the app starts
+        self.status, self.color, self.activity, self.fraction = tr("Starting", "Arrancando"), "orange", "", None
+        self.since = self.job_since = None      # connected without interruption / working on a job since
         self.removed = self.ready = self.announced = False
 
-    # ---- what each module changes ----
+    # ---- what each extension changes ----
     def prepare(self):
-        """Runs once before the first job. Returns a text if the module cannot work on this PC."""
+        """Runs once before the first job. Returns a text if the extension cannot work on this PC."""
 
     def wait_reason(self):
         """A text when it is better not to work right now (a game, a busy card)."""
@@ -116,7 +140,12 @@ class Base:
     def stopping(self):
         return self.hub.closing or self.hub.paused or not self.enabled or self.removed
 
+    def progress(self, text="", fraction=None):
+        """What the panel shows during a job: a short text and, if known, how much is done (0 to 1)."""
+        self.activity, self.fraction = text, fraction
+
     def show(self, text, color="orange"):
+        self.since = (self.since or time.time()) if color in ("green", "busy") else None
         if (text, color) != (self.status, self.color):
             self.status, self.color = text, color
             log.info("%s: %s", self.name, text)
@@ -137,7 +166,7 @@ class Base:
     def loop(self):
         wait = 5
         while not (self.hub.closing or self.removed):
-            reason = tr("Turned off", "Desactivado") if not self.enabled else tr("Paused", "En pausa") if self.hub.paused else ""
+            reason = tr("Off", "Apagada") if not self.enabled else tr("Paused", "En pausa") if self.hub.paused else ""
             if not reason and not self.ready:
                 try: reason = self.prepare() or ""
                 except Exception as e: log.exception("Could not prepare"); reason = f"{tr('Could not start', 'No se pudo preparar')}: {e}"[:150]
@@ -148,11 +177,14 @@ class Base:
                 continue
             try:
                 self.announced = True
-                code, body = self.site.call("GET", "pedir", **self.params())
+                # The website holds this request while there is no work: after 3 s without a refusal, we are connected
+                early = threading.Timer(3, self.show, (tr("Ready", "Lista"), "green")); early.daemon = True; early.start()
+                try: code, body = self.site.call("GET", "pedir", **self.params())
+                finally: early.cancel(); early.join()
                 wait = 5
                 if code == 200:
                     self.run(json.loads(body))
-                self.show(tr("Connected, waiting for work", "Conectado, esperando trabajos"), "green")
+                self.show(tr("Ready", "Lista"), "green")
             except Rejected as e:
                 self.show(tr("The key is not correct", "La clave no es correcta") if e.code == 401 else
                           tr("The website blocked the connection", "La página bloqueó la conexión") if e.code == 403 else
@@ -164,8 +196,10 @@ class Base:
         self.goodbye()
 
     def run(self, job):
-        self.show(tr("Working", "Trabajando"), "green")
+        self.show(tr("Working", "Trabajando"), "busy")
         t0, ok, detail = time.time(), False, ""
+        self.job_since = t0
+        self.progress()
         try:
             detail = self.work(job) or ""; ok = True
         except Cancelled:
@@ -176,6 +210,8 @@ class Base:
             log.exception("%s: a job failed", self.name); detail = str(e)[:200] or repr(e)[:200]
             try: self.report_error(job, detail)
             except Exception: pass
+        finally:
+            self.job_since = None; self.progress()
         log.info("%s: %s (%.1f s)", self.name, detail, time.time() - t0)
         self.hub.record(self.id, ok, time.time() - t0, detail)
 

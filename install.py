@@ -7,7 +7,7 @@ TARGET = Path(os.environ["LOCALAPPDATA"]) / "Lendpaw"
 MENU = Path(os.environ["APPDATA"]) / "Microsoft/Windows/Start Menu/Programs/Lendpaw.lnk"
 RUN = r"Software\Microsoft\Windows\CurrentVersion\Run"
 sys.path.insert(0, str(SOURCE / "app"))
-from common import VERSION, tr  # noqa: E402
+from lendpaw_sdk import VERSION, tr  # noqa: E402
 
 
 def close_running():
@@ -44,7 +44,7 @@ def install():
     print(f"\n  Lendpaw {VERSION}\n")
     close_running()
     print(tr("  Copying files...", "  Copiando archivos..."))
-    for d in ("python", "app"):      # data/ (connections, keys and history) is kept
+    for d in ("python", "app"):      # data/ (connections, extensions and history) is kept
         shutil.rmtree(TARGET / d, ignore_errors=True)
         shutil.copytree(SOURCE / d, TARGET / d, copy_function=shutil.copyfile, dirs_exist_ok=True)
     shutil.copyfile(SOURCE / "install.py", TARGET / "install.py")
@@ -56,8 +56,8 @@ def install():
 
 
 def uninstall():
-    if not yes(tr("  This removes Lendpaw, its connections and its history. Continue? (Y/n): ",
-                  "  Esto borra Lendpaw, sus páginas y su historial. ¿Seguir? (S/n): "), True):
+    if not yes(tr("  This removes Lendpaw, its connections, extensions and history. Continue? (Y/n): ",
+                  "  Esto borra Lendpaw, sus conexiones, extensiones e historial. ¿Seguir? (S/n): "), True):
         return
     close_running(); autostart(False); MENU.unlink(missing_ok=True)
     shutil.rmtree(TARGET, ignore_errors=True)

@@ -1,9 +1,9 @@
-"""Lendpaw: one tray program that lets your own websites use this PC. Each folder in modules/ is something it can do.
+"""Lendpaw: a tray program that lets your own websites use this PC. What it can do comes in extensions (.paw files).
 
 It only connects outwards (no open ports). The panel opens in the browser and answers this PC only.
-Everything it stores is in data/: config.json (connections and keys), usage.db, log.txt.   --console: no tray icon.
+Everything it stores is in data/: config.json (connections and keys), extensions/, usage.db, log.txt.   --console: no tray icon.
 """
-import hmac, importlib.util, json, logging, logging.handlers, os, re, secrets, sqlite3, subprocess, sys, threading, time, webbrowser
+import hmac, json, logging, logging.handlers, os, re, secrets, shutil, sqlite3, subprocess, sys, threading, time, webbrowser
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -11,70 +11,107 @@ from urllib.parse import urlparse
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from common import SPANISH, VERSION, WIN, log, tr  # noqa: E402
+from extensions import BadPackage, Store  # noqa: E402
+from lendpaw_sdk import SPANISH, VERSION, WIN, log, tr  # noqa: E402
 
 TESTING = "LENDPAW_DATA" in os.environ
 DATA = Path(os.environ.get("LENDPAW_DATA", HERE.parent / "data"))
+COLORS = {"green": "#34d399", "busy": "#f0abfc", "orange": "#fbbf24", "red": "#f87171", "gray": "#8b7fa3"}
 
 
 class Hub:
     def __init__(self):
-        self.data, self.closing, self.icon, self.lock = DATA, False, None, threading.RLock()
+        self.data, self.closing, self.icon, self.lock, self.started = DATA, False, None, threading.RLock(), time.time()
+        shutil.rmtree(DATA / "work", ignore_errors=True); (DATA / "work").mkdir(parents=True)
         try: cfg = json.loads((DATA / "config.json").read_text(encoding="utf-8"))
         except FileNotFoundError: cfg = {}
         self.paused = bool(cfg.get("paused"))
         with closing(self.db()) as c, c:
             c.execute("CREATE TABLE IF NOT EXISTS usage(at REAL, connection TEXT, ok INTEGER, seconds REAL, detail TEXT)")
-        self.modules = {}
-        for f in sorted((HERE / "modules").glob("*/module.py")):
-            try:
-                spec = importlib.util.spec_from_file_location("module_" + f.parent.name, f)
-                m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
-                self.modules[f.parent.name] = m.Module
-            except Exception:
-                log.exception("Could not load module %s", f.parent.name)      # a broken one does not stop the rest
-        self.connections, self.threads, self.others = {}, {}, []
-        for c in cfg.get("connections", []):
-            if c.get("module") in self.modules: self.start(c)
-            else: self.others.append(c)      # kept in the file, in case the module comes back
+            c.execute("CREATE INDEX IF NOT EXISTS usage_connection ON usage(connection, at)")
+        self.store = Store(DATA / "extensions")
+        self.config = {c["id"]: {"added": None} | c for c in cfg.get("connections", [])}      # in the order they were added
+        self.running, self.threads = {}, {}
+        for i in self.config: self.start(i)
 
     def db(self):
         return sqlite3.connect(DATA / "usage.db", timeout=10)
 
-    def start(self, cfg):
-        x = self.modules[cfg["module"]](cfg, self)
-        self.connections[x.id] = x
-        self.threads[x.id] = threading.Thread(target=x.loop, daemon=True); self.threads[x.id].start()
+    def start(self, i):
+        c = self.config[i]
+        if c["module"] not in self.store.loaded: return      # stays in the list, waiting for its extension
+        x = self.store.loaded[c["module"]](c, self)
+        self.running[i] = x
+        self.threads[i] = threading.Thread(target=x.loop, daemon=True); self.threads[i].start()
+
+    def halt(self, ids, wait=8):
+        """Stops connections, giving them time to hand back what they were doing."""
+        stopped = [(self.running.pop(i), self.threads.pop(i)) for i in ids if i in self.running]
+        for x, _ in stopped:
+            x.removed = True; threading.Thread(target=x.goodbye, daemon=True).start()
+        end = time.time() + wait
+        for _, t in stopped: t.join(max(0, end - time.time()))
 
     def save(self):
-        with self.lock:
-            cfg = {"paused": self.paused, "connections": [x.cfg | {"enabled": x.enabled} for x in self.connections.values()] + self.others}
-            tmp = DATA / "config.tmp"
-            tmp.write_text(json.dumps(cfg, indent=2), encoding="utf-8"); tmp.replace(DATA / "config.json")
+        tmp = DATA / "config.tmp"
+        tmp.write_text(json.dumps({"paused": self.paused, "connections": list(self.config.values())}, indent=2), encoding="utf-8")
+        tmp.replace(DATA / "config.json")
 
     # ---- what the panel can do ----
     def pause(self, value):
-        self.paused = bool(value); self.save(); self.changed()
+        with self.lock: self.paused = bool(value); self.save()
+        self.changed()
 
     def enable(self, i, value):
-        self.connections[i].enabled = bool(value); self.save(); self.changed()
-
-    def add(self, module, name, url, key):
-        name, url, key = str(name).strip()[:60], str(url).strip().rstrip("/"), str(key).strip()
-        u = urlparse(url)
-        if module not in self.modules or not key or not re.fullmatch(r"[\x21-\x7e]{1,300}", key):
-            raise ValueError(tr("Check the module and the key", "Revisá la función y la clave"))
-        # The key travels in every request: plain http only inside this PC
-        if not u.hostname or not (u.scheme == "https" or u.scheme == "http" and u.hostname in ("localhost", "127.0.0.1")):
-            raise ValueError(tr("The address must start with https://", "La dirección tiene que empezar con https://"))
         with self.lock:
-            self.start({"id": secrets.token_hex(4), "module": module, "name": name or u.hostname, "url": url, "key": key, "enabled": True})
-        self.save(); self.changed()
+            self.config[i]["enabled"] = bool(value); self.save()
+            if i in self.running: self.running[i].enabled = bool(value)
+        self.changed()
+
+    def put(self, i, module, name, url, key):
+        """Adds a connection (i empty) or changes one. An empty key keeps the one it had."""
+        name, url, key, u = str(name).strip()[:60], str(url).strip().rstrip("/"), str(key).strip(), urlparse(str(url).strip())
+        old = self.config[i] if i else None
+        module = old["module"] if old else module
+        if not old and module not in self.store.loaded: raise ValueError(tr("Choose an extension", "Elegí una extensión"))
+        # The key travels in every request: plain http only inside this PC
+        if not u.hostname or u.username or u.query or u.fragment or not (u.scheme == "https" or u.scheme == "http" and u.hostname in ("localhost", "127.0.0.1")):
+            raise ValueError(tr("The address must start with https://", "La dirección tiene que empezar con https://"))
+        if old and not key:
+            if urlparse(old["url"])[:2] != u[:2]: raise ValueError(tr("Enter the key again to use another address", "Para cambiar la dirección, poné la clave de nuevo"))
+            key = old["key"]
+        if not re.fullmatch(r"[\x21-\x7e]{1,300}", key): raise ValueError(tr("Check the key", "Revisá la clave"))
+        with self.lock:
+            if old: self.halt([i])
+            else: i = secrets.token_hex(4)
+            self.config[i] = (old or {"id": i, "module": module, "enabled": True, "added": time.time()}) | {"name": name or u.hostname, "url": url, "key": key}
+            self.save(); self.start(i)
+        self.changed()
+        return {"id": i}
 
     def remove(self, i):
         with self.lock:
-            self.connections.pop(i).removed = True; self.threads.pop(i)
-        self.save(); self.changed()
+            del self.config[i]; self.halt([i]); self.save()
+        with closing(self.db()) as c, c: c.execute("DELETE FROM usage WHERE connection=?", (i,))
+        self.changed()
+
+    def install(self, ticket):
+        with self.lock:
+            i = self.store.stage_id(ticket)
+            using = [k for k, c in self.config.items() if c["module"] == i]
+            self.halt(using)
+            try: i, restart = self.store.install(ticket)
+            finally:
+                for k in using: self.start(k)
+        log.info("Extension %s %s installed", i, self.store.manifests[i]["version"]); self.changed()
+        return {"id": i, "restart": restart, "error": self.store.errors.get(i, "")}
+
+    def uninstall(self, i):
+        with self.lock:
+            if i not in self.store.manifests: raise KeyError(i)
+            self.halt([k for k, c in self.config.items() if c["module"] == i])
+            self.store.remove(i)
+        log.info("Extension %s removed", i); self.changed()
 
     def record(self, connection, ok, seconds, detail):
         with closing(self.db()) as c, c:
@@ -83,39 +120,68 @@ class Hub:
     def changed(self):
         if self.icon:
             try:
-                self.icon.icon = picture(self.color()); self.icon.update_menu()
+                self.icon.icon = paw(COLORS[self.color()]); self.icon.update_menu()
             except Exception: pass
 
     def color(self):
-        c = [x.color for x in list(self.connections.values()) if x.enabled]
-        return "#e74c3c" if "red" in c else "#2ecc71" if "green" in c else "#f39c12"
+        c = {x.color for x in list(self.running.values()) if x.enabled}
+        return next((k for k in ("red", "busy", "green") if k in c), "orange")
 
-    def summary(self):
+    # ---- what the panel shows ----
+    def row(self, c, usage):
+        x, m = self.running.get(c["id"]), self.store.manifests.get(c["module"])
+        state = {"status": x.status, "color": x.color, "ip": x.site.ip, "since": x.since, "activity": x.activity, "fraction": x.fraction, "job_since": x.job_since,
+                 "sent": x.site.sent, "received": x.site.received, "contact": x.site.last_contact} if x else {
+                 "status": tr("The extension does not load", "La extensión no carga") if m else tr("Extension missing", "Falta la extensión"), "color": "red", "ip": "",
+                 "since": None, "activity": "", "fraction": None, "job_since": None, "sent": 0, "received": 0, "contact": None}
+        return {k: c[k] for k in ("id", "name", "url", "enabled", "module", "added")} | state | {
+            "extension": m["name"] if m else c["module"], "version": m["version"] if m else "", "usage": usage.get(c["id"], EMPTY)}
+
+    def usage(self, only=None):
         d = time.localtime(); today = time.mktime((d.tm_year, d.tm_mon, d.tm_mday, 0, 0, 0, 0, 0, -1))
         with closing(self.db()) as c:
-            usage = {r[0]: r[1:] for r in c.execute(
-                "SELECT connection, SUM(at>=?), SUM(at>=?), COUNT(*), SUM(ok=0) FROM usage GROUP BY connection", (today, today - 29 * 86400))}
-            recent = [dict(zip(("at", "connection", "ok", "detail"), r)) for r in
-                      c.execute("SELECT at, connection, ok, detail FROM usage ORDER BY at DESC LIMIT 15")]
-        return {"version": VERSION, "spanish": SPANISH, "paused": self.paused, "recent": recent,
-                "modules": [{"id": k, "title": m.title, "description": m.description} for k, m in self.modules.items()],
-                "connections": [{"id": x.id, "name": x.name, "url": x.cfg["url"], "module": x.title, "enabled": x.enabled, "status": x.status,
-                                 "color": x.color, "usage": usage.get(x.id, (0, 0, 0, 0))} for x in list(self.connections.values())]}
+            return {r[0]: dict(zip(EMPTY, r[1:])) for r in c.execute(
+                "SELECT connection, SUM(at>=?), SUM(at>=?), COUNT(*), SUM(ok=0), SUM(seconds), MAX(at) FROM usage WHERE ? IS NULL OR connection=? GROUP BY connection",
+                (today, today - 29 * 86400, only, only))}
+
+    def summary(self):
+        usage = self.usage()
+        return {"version": VERSION, "spanish": SPANISH, "paused": self.paused, "started": self.started, "now": time.time(),
+                "connections": [self.row(c, usage) for c in list(self.config.values())],
+                "extensions": [m | {"error": self.store.errors.get(i, ""), "loaded": i in self.store.loaded, "connections": sum(c["module"] == i for c in list(self.config.values()))}
+                               for i, m in list(self.store.manifests.items())]}
+
+    def detail(self, i):
+        c = self.config[i]
+        with closing(self.db()) as db:
+            days = dict(db.execute("SELECT date(at,'unixepoch','localtime') d, COUNT(*) FROM usage WHERE connection=? AND at>? GROUP BY d", (i, time.time() - 31 * 86400)))
+            history = [dict(zip(("at", "ok", "seconds", "detail"), r)) for r in
+                       db.execute("SELECT at, ok, seconds, detail FROM usage WHERE connection=? ORDER BY at DESC LIMIT 100", (i,))]
+        noon = time.mktime(time.localtime()[:3] + (12, 0, 0, 0, 0, -1))
+        dates = [time.strftime("%Y-%m-%d", time.localtime(noon - k * 86400)) for k in range(29, -1, -1)]
+        return self.row(c, self.usage(i)) | {"days": [[d, days.get(d, 0)] for d in dates], "history": history, "about": self.store.manifests.get(c["module"])}
+
+
+EMPTY = {"today": 0, "month": 0, "total": 0, "failed": 0, "seconds": 0, "last": None}
 
 
 # ---------- Panel (this PC only) ----------
 def panel(hub):
     token = secrets.token_urlsafe(24)
+    files = {"/": ("index.html", "text/html; charset=utf-8"), "/panel.js": ("panel.js", "text/javascript; charset=utf-8"),
+             "/style.css": ("style.css", "text/css; charset=utf-8"), "/logo.svg": ("logo.svg", "image/svg+xml")}
     actions = {"/api/pause": lambda d: hub.pause(d["value"]), "/api/enable": lambda d: hub.enable(d["id"], d["value"]),
-               "/api/add": lambda d: hub.add(d["module"], d["name"], d["url"], d["key"]), "/api/remove": lambda d: hub.remove(d["id"])}
+               "/api/put": lambda d: hub.put(d["id"], d["module"], d["name"], d["url"], d["key"]), "/api/remove": lambda d: hub.remove(d["id"]),
+               "/api/install": lambda d: hub.install(d["ticket"]), "/api/uninstall": lambda d: hub.uninstall(d["id"])}
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_): pass
 
-        def reply(self, code, body=b"{}", kind="application/json"):
+        def reply(self, code, body=None, kind="application/json"):
+            body = body if isinstance(body, bytes) else json.dumps(body or {}).encode()
             self.send_response(code)
-            for k, v in (("Content-Type", kind), ("Content-Length", str(len(body))), ("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"),
-                         ("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'")):
+            for k, v in (("Content-Type", kind), ("Content-Length", str(len(body))), ("Cache-Control", "no-store"), ("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "no-referrer"),
+                         ("Content-Security-Policy", "default-src 'none'; style-src 'self'; img-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'")):
                 self.send_header(k, v)
             self.end_headers(); self.wfile.write(body)
 
@@ -125,23 +191,23 @@ def panel(hub):
                     and hmac.compare_digest(self.headers.get("X-Token", "").encode(), token.encode()))
 
         def do_GET(self):
-            f = {"/": ("index.html", "text/html; charset=utf-8"), "/panel.js": ("panel.js", "text/javascript; charset=utf-8")}.get(self.path)
-            if f: return self.reply(200, (HERE / "panel" / f[0]).read_bytes(), f[1])
+            path, _, query = self.path.partition("?")
+            if path in files: return self.reply(200, (HERE / "panel" / files[path][0]).read_bytes(), files[path][1])
             if not self.allowed(): return self.reply(403)
-            if self.path != "/api/status": return self.reply(404)
-            self.reply(200, json.dumps(hub.summary()).encode())
+            if path == "/api/status": return self.reply(200, hub.summary())
+            if path == "/api/connection" and query in hub.config: return self.reply(200, hub.detail(query))
+            self.reply(404)
 
         def do_POST(self):
-            if not self.allowed(): return self.reply(403)
-            if self.path not in actions: return self.reply(404)
+            if not self.allowed(): self.close_connection = True; return self.reply(403)
             try:
                 size = int(self.headers.get("Content-Length", 0))
-                actions[self.path](json.loads(self.rfile.read(size)) if 0 < size < 5000 else {})
-            except (KeyError, TypeError):
-                return self.reply(400, json.dumps({"error": "Bad request"}).encode())
-            except ValueError as e:
-                return self.reply(400, json.dumps({"error": str(e)}).encode())
-            self.reply(200, json.dumps(hub.summary()).encode())
+                if self.path == "/api/stage": return self.reply(200, hub.store.stage(self.rfile, size))
+                if self.path not in actions: return self.reply(404)
+                self.reply(200, actions[self.path](json.loads(self.rfile.read(size)) if 0 < size < 5000 else {}))
+            except (KeyError, TypeError, AttributeError): log.exception("Panel"); self.reply(400, {"error": "Bad request"})
+            except ValueError as e: self.reply(400, {"error": str(e)})
+            except OSError as e: log.exception("Panel"); self.reply(500, {"error": str(e)[:200]})
 
     s = ThreadingHTTPServer(("127.0.0.1", 0), Handler); s.daemon_threads = True
     threading.Thread(target=s.serve_forever, daemon=True).start()
@@ -152,22 +218,25 @@ def open_panel(url):
     for v in ("ProgramFiles(x86)", "ProgramFiles"):
         edge = Path(os.environ.get(v, "")) / "Microsoft/Edge/Application/msedge.exe"
         if edge.exists():
-            subprocess.Popen([str(edge), "--app=" + url, "--window-size=600,800"]); return
+            subprocess.Popen([str(edge), "--app=" + url, "--window-size=1240,760"]); return
     webbrowser.open(url)
 
 
-def picture(color):
-    from PIL import Image, ImageDraw
-    im = Image.new("RGBA", (64, 64)); d = ImageDraw.Draw(im)
-    for box in ((2, 20, 16, 38), (15, 5, 30, 25), (34, 5, 49, 25), (48, 20, 62, 38), (14, 27, 50, 60)):      # a paw
-        d.ellipse(box, fill="#5b68ff")
-    d.ellipse((38, 38, 63, 63), fill=color, outline="white", width=3)
-    return im
+def paw(dot=None, size=64):
+    """The logo: a paw from violet to fuchsia, with a dot for the state."""
+    from PIL import Image, ImageChops, ImageDraw
+    k = 4; shape = Image.new("L", (64 * k, 64 * k)); d = ImageDraw.Draw(shape)
+    for box in ((3, 21, 17, 39), (16, 6, 30, 26), (34, 6, 48, 26), (47, 21, 61, 39)): d.ellipse([v * k for v in box], fill=255)
+    d.ellipse([v * k for v in (17, 30, 47, 54)], fill=255); d.ellipse([v * k for v in (12, 40, 32, 58)], fill=255); d.ellipse([v * k for v in (32, 40, 52, 58)], fill=255)
+    g = Image.linear_gradient("L").resize(shape.size); g = ImageChops.add(g, g.rotate(90), 2)
+    im = Image.merge("RGB", [g.point(lambda v, a=a, b=b: int(a + (b - a) * v / 255)) for a, b in zip((139, 92, 246), (232, 60, 190))]); im.putalpha(shape)
+    if dot: ImageDraw.Draw(im).ellipse([v * k for v in (38, 38, 63, 63)], fill=dot, outline="white", width=3 * k)
+    return im.resize((size, size), Image.LANCZOS)
 
 
 def main():
     DATA.mkdir(parents=True, exist_ok=True)
-    h = logging.handlers.RotatingFileHandler(DATA / "log.txt", maxBytes=300_000, backupCount=1, encoding="utf-8")
+    h = logging.handlers.RotatingFileHandler(DATA / "log.txt", maxBytes=500_000, backupCount=1, encoding="utf-8")
     h.setFormatter(logging.Formatter("%(asctime)s %(message)s", "%Y-%m-%d %H:%M:%S")); log.addHandler(h); log.setLevel(logging.INFO)
     address = DATA / "panel.txt"
     if WIN and not TESTING:
@@ -185,10 +254,7 @@ def main():
     url = panel(hub); address.write_text(url)
 
     def finish():
-        hub.closing = True
-        for x in list(hub.connections.values()): threading.Thread(target=x.goodbye, daemon=True).start()
-        end = time.time() + 8
-        for t in list(hub.threads.values()): t.join(max(0, end - time.time()))      # time to hand back unfinished jobs
+        hub.closing = True; hub.halt(list(hub.running))
     if "--console" in sys.argv:
         log.addHandler(logging.StreamHandler(sys.stdout))
         try:
@@ -201,17 +267,18 @@ def main():
     def close(i, *_): finish(); i.stop()
 
     def rows():
-        yield Item(tr("Open panel", "Abrir el panel"), lambda *_: open_panel(url), default=True)
+        yield Item(tr("Open Lendpaw", "Abrir Lendpaw"), lambda *_: open_panel(url), default=True)
         yield Menu.SEPARATOR
-        for x in list(hub.connections.values()):
+        for x in list(hub.running.values()):
             yield Item(f"{x.name}: {x.status}"[:90], lambda *_, x=x: hub.enable(x.id, not x.enabled), checked=lambda _, x=x: x.enabled)
         yield Menu.SEPARATOR
         yield Item(tr("Pause everything", "Pausar todo"), lambda *_: hub.pause(not hub.paused), checked=lambda _: hub.paused)
         yield Item(tr("View log", "Ver registro"), lambda *_: os.startfile(DATA / "log.txt"))
         yield Item(tr("Exit", "Salir"), close)
-    hub.icon = pystray.Icon("lendpaw", picture(hub.color()), "Lendpaw", Menu(rows))
-    if not hub.connections: open_panel(url)      # first run: nothing to do until a website is added
+    hub.icon = pystray.Icon("lendpaw", paw(COLORS[hub.color()]), "Lendpaw", Menu(rows))
+    if not hub.running: open_panel(url)      # nothing to do until something is added
     hub.icon.run()
+    logging.shutdown(); os._exit(0)      # graphics libraries used by extensions can crash while Python closes
 
 
 if __name__ == "__main__":

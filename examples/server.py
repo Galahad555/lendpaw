@@ -1,10 +1,10 @@
-"""The smallest website for Lendpaw: it queues texts and the PC answers how long they are (module in docs/MODULES.md).
+"""The smallest website for Lendpaw: it queues texts and the PC answers how long they are (extension in examples/counter).
 
     pip install fastapi uvicorn
     set LENDPAW_KEY=some-long-random-key
     uvicorn server:app --port 8000
 
-Then add http://127.0.0.1:8000 with that key in the panel, and open http://127.0.0.1:8000/ask?text=hello
+Then load the counter extension in the panel, connect it to http://127.0.0.1:8000 with that key, and open http://127.0.0.1:8000/ask?text=hello
 """
 import asyncio, hmac, itertools, os, time
 

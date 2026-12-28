@@ -1,0 +1,9 @@
+{
+  "id": "counter",
+  "name": {"en": "Text counter", "es": "Contador de textos"},
+  "version": "1.0.0",
+  "description": {"en": "Counts the letters of a text.", "es": "Cuenta las letras de un texto."},
+  "author": "Lendpaw",
+  "website": "",
+  "app": "2.0.0"
+}

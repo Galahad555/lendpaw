@@ -17,18 +17,18 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: '3.12' }
-      - uses: actions/setup-dotnet@v4
-        with: { dotnet-version: 8.0.x }
       - name: The tag must match app/VERSION
         if: startsWith(github.ref, 'refs/tags/')
         shell: bash
         run: test "$GITHUB_REF_NAME" = "v$(tr -d '\r\n' < app/VERSION)"
+      - run: pip install --quiet pytest -r requirements.txt
+      - run: python -m pytest -q tests/test_extensions.py
       - run: ./build.ps1
-      - name: The packaged app starts and loads every module
+      - name: The packaged app starts, loads an extension and does a job
         shell: bash
-        run: python tests/check_package.py build/Lendpaw
+        run: python tests/check_package.py build/Lendpaw dist/counter-1.0.0.paw
       - uses: actions/upload-artifact@v4
-        with: { name: Lendpaw, path: dist/*.zip, retention-days: 7 }
+        with: { name: Lendpaw, path: dist/*, retention-days: 7 }
 
   release:
     if: startsWith(github.ref, 'refs/tags/')
@@ -39,6 +39,6 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with: { name: Lendpaw, path: dist }
-      - run: (cd dist && sha256sum *.zip > SHA256SUMS.txt)
+      - run: (cd dist && sha256sum *.zip *.paw > SHA256SUMS.txt)
       - run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --title "Lendpaw $GITHUB_REF_NAME" --generate-notes
         env: { GH_TOKEN: '${{ github.token }}' }

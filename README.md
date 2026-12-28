@@ -1,4 +1,6 @@
-# Lendpaw 🐾
+<img src="app/panel/logo.svg" width="96" alt="">
+
+# Lendpaw
 
 **Your websites, borrowing a paw from your PC.**
 
@@ -9,8 +11,8 @@ Lendpaw is a small Windows tray app that lets *your own* websites use the comput
 - **One app, many websites.** Each website is a connection you can turn on, turn off or remove on its own.
 - **No open ports.** The app only connects outwards, over HTTPS. Nothing to set up on the router.
 - **Stays out of the way.** It runs at low priority, and graphics card work stops by itself when you open a game.
-- **You see everything.** A local panel shows what is running, which website it is for and how many jobs were done.
-- **Easy to extend.** A new ability is one folder with one Python file.
+- **You see everything.** A list shows every connection with its status, website, IP address, version, uptime and usage. Click one for its full page: daily chart, history, data sent and received.
+- **Extensions.** Lendpaw does nothing by itself. Each ability is a `.paw` file you load from the panel, and [making one](docs/EXTENSIONS.md) takes two small files.
 
 The interface is in English or Spanish, following the language of Windows.
 
@@ -21,33 +23,34 @@ You need Windows 10 or 11 (64-bit). Python is included.
 1. Download `Lendpaw-X.Y.Z.zip` from [Releases](../../releases/latest).
 2. Right click it, **Extract all**, to a short path such as `C:\Lendpaw-setup`.
 3. Open `Install.bat`. It installs for your user only and does not need administrator rights.
-4. Click the paw next to the clock to open the panel, press **Add a website**, and enter its address and key.
+4. Click the paw next to the clock to open the panel, open **Extensions** and load a `.paw` file. Then connect it to your website with its address and key.
 
 The app is not code-signed, so Windows may show an "unknown publisher" warning. You can also [build it yourself](#build-from-source).
 
-**Update:** run `Install.bat` from the newer version. Connections and history are kept.
-**Remove:** run `Uninstall.bat`. It also deletes connections and history.
+**Update:** run `Install.bat` from the newer version. Connections, extensions and history are kept.
+**Remove:** run `Uninstall.bat`. It also deletes connections, extensions and history.
 
-## What it can do
+## Extensions and connections
 
-| Module | What it does | Needs |
-|---|---|---|
-| `upscale` | Enlarges images x2 or x4 with Real-ESRGAN models | A graphics card with Vulkan |
-| `mercadolibre` | Runs a Mercado Libre search and keeps only the listings whose title really has your words | Microsoft Edge WebView2 (already in Windows 11 and most Windows 10) |
+- An **extension** is a program that knows how to do one kind of job, packed in a `.paw` file.
+- A **connection** joins an extension to one website, with its own key. The same extension can have several.
 
-Lendpaw is the PC half. The website half is yours: it has to offer a few HTTP routes, described in [docs/PROTOCOL.md](docs/PROTOCOL.md). [examples/server.py](examples/server.py) is a complete one in about 70 lines.
+You need both halves: the extension on the PC, and a website that hands out the jobs.
 
-To teach it something new, read [docs/MODULES.md](docs/MODULES.md).
+| To… | Read |
+|---|---|
+| Make an extension and pack it as `.paw` | [docs/EXTENSIONS.md](docs/EXTENSIONS.md) |
+| Make your website give work to the PC | [docs/PROTOCOL.md](docs/PROTOCOL.md) |
+| See both halves working | [examples/](examples): a text counter and its website |
 
-### About the Mercado Libre module
+**To update an extension**, load its newer `.paw`. Its connections keep working.
 
-It opens the public results in a normal, visible Edge window (minimized), waits between pages and reads what is on screen. If Mercado Libre asks for a verification or a login, the job fails and says so; the module does not try to get around it. It can stop working when the site changes. Check that your use complies with Mercado Libre's terms, and keep it personal and light. This project is not affiliated with Mercado Libre.
-
-The reader also works on its own, as a small search program: `app\modules\mercadolibre\reader\MLReader.exe`.
+The IP address in the list is the one the PC really connected to. If the website is behind a service such as Cloudflare, it is that service's address, not the server's.
 
 ## Security
 
-- **A website you add can give this PC work.** It can only ask for what the installed modules do, but add only websites you control or trust.
+- **An extension is a program with your user's permissions.** Lendpaw checks that the file is well formed, not that it is harmless. Load only extensions from people you trust.
+- **A website you connect can give this PC work.** It can only ask for what its extension does, but connect only websites you control or trust.
 - Keys are stored as plain text in `%LOCALAPPDATA%\Lendpaw\data\config.json`, readable by your Windows user. Use a different key for each website.
 - Addresses must be `https://`, except on this same PC.
 - The panel listens on `127.0.0.1` only, and needs a random token that changes every time the app starts.
@@ -56,11 +59,11 @@ To report a vulnerability, use **Report a vulnerability** in the repository's Se
 
 ## Files
 
-Everything is in `%LOCALAPPDATA%\Lendpaw`. The `data` folder has the connections (`config.json`), the history (`usage.db`) and the log (`log.txt`).
+Everything is in `%LOCALAPPDATA%\Lendpaw`. The `data` folder has the connections (`config.json`), the extensions (`extensions`), the history (`usage.db`) and the log (`log.txt`).
 
 ## Build from source
 
-You need Python 3.12 and the .NET SDK 8 or newer. Then, in PowerShell:
+You need Python 3.12. Then, in PowerShell:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File build.ps1
@@ -68,7 +71,7 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 
 The package is left in `dist/`. Keep the repository in a short path: Windows fails to load some libraries when the full path is over 260 characters.
 
-To publish a release, change `app/VERSION`, commit, and push a tag with the same number (`v1.0.1`). GitHub Actions builds the package and uploads it.
+To publish a release, change `app/VERSION`, commit, and push a tag with the same number (`v2.0.1`). GitHub Actions builds the package and uploads it.
 
 ## License
 
