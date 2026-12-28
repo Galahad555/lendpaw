@@ -1,0 +1,7 @@
+build/
+dist/
+__pycache__/
+bin/
+obj/
+/app/modules/mercadolibre/reader/
+/data/
